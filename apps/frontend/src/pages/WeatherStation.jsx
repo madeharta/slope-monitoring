@@ -170,13 +170,14 @@ function RainAccumulationSummary({ rows }) {
   </div>;
 }
 function WeatherPanel({ title, children, onOpen }) { return <section className="weather-panel weather-clickable" onClick={onOpen} onKeyDown={e => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onOpen(); } }} role="button" tabIndex={0} aria-label={`Open ${title.replace('','')} details`}><h2>{title}<span className="weather-card-action">Explore ↗</span></h2>{children}</section>; }
-export default function WeatherStation() {
+export default function WeatherStation({ selectedStationId } = {}) {
   const navigate = useNavigate();
   const {authFetch}=useAuth();
   const { metricSlug } = useParams();
   const isDetail = metricSlug !== undefined;
   const routeMetricKey = metricFromSlug(metricSlug);
-  const openDetails = key => { navigate(`/weather/${WEATHER_DETAIL_SLUGS[key]}`); };
+  const stationQuery = selectedStationId ? `?${new URLSearchParams({station:selectedStationId})}` : "";
+  const openDetails = key => { navigate(`/weather/${WEATHER_DETAIL_SLUGS[key]}${stationQuery}`); };
   const isWindRose = metricSlug === 'wind-rose';
   const metricKey = routeMetricKey || 'pressure_hpa';
   const [from,setFrom]=useState(()=>{const d=new Date(Date.now()-7*86400000);return dateWib(d);});
@@ -193,17 +194,17 @@ export default function WeatherStation() {
     const controller=new AbortController();
     if(!rangeValid){setWeatherError('Invalid date/time range');setWeatherLoading(false);return ()=>controller.abort();}
     setWeatherLoading(true);setWeatherError('');
-    loadWuWeather(authFetch,{from:`${from}T${fromHour}:00+07:00`,to:`${to}T${toHour}:59+07:00`,signal:controller.signal})
+    loadWuWeather(authFetch,{stationId:selectedStationId,from:`${from}T${fromHour}:00+07:00`,to:`${to}T${toHour}:59+07:00`,signal:controller.signal})
       .then(rows=>{if(!controller.signal.aborted){setAllRows(rows);setWeatherLoading(false);}})
       .catch(e=>{if(!controller.signal.aborted){setAllRows([]);setWeatherError(e.message);setWeatherLoading(false);}});
     return ()=>controller.abort();
-  },[authFetch,from,to,fromHour,toHour,refreshTick,rangeValid]);
+  },[authFetch,from,to,fromHour,toHour,refreshTick,rangeValid,selectedStationId]);
   const [page, setPage] = useState(1), [sortDesc, setSortDesc] = useState(true);
   const metric = byKey(metricKey) || WEATHER_METRICS[0];
   const rows=allRows;
   const displayRows = useMemo(() => sortDesc ? [...rows].reverse() : rows, [rows, sortDesc]);
   const last=rows.at(-1);
-  const stationId=last?.station_id || rows[0]?.station_id || "—";
+  const stationId=selectedStationId || last?.station_id || rows[0]?.station_id || "—";
   const freshness=weatherError?"DATA UNAVAILABLE":weatherLoading?"LOADING":wuFreshness(rows);
   const perPage = 15, pages = Math.max(1, Math.ceil(displayRows.length / perPage)), actualPage = Math.min(page, pages);
   const dashboardRows = rows.slice(-192);
@@ -213,7 +214,7 @@ export default function WeatherStation() {
     <div className="weather-warning" role="status">{weatherError ? `Weather data unavailable: ${weatherError}` : weatherLoading ? "Loading Weather Underground observations…" : `${rows.length} Weather Underground observations in selected range. Weather metrics do not trigger operational slope alarms.`}</div>
     <div className="weather-station-meta"><span><strong>Station reference:</strong> {stationId}</span><span><strong>Source:</strong> Weather Underground PWS</span><span><strong>Timezone:</strong> WIB (Asia/Jakarta)</span><span><strong>Last observation:</strong> {last ? weatherWib(last?.timestamp_utc) + " WIB" : "—"}</span></div>
     <div className="weather-controls" role="group" aria-label="Weather observation range"><label>From (WIB)<input type="date" value={from} onChange={e=>{setFrom(e.target.value);setPage(1);}} /></label><label>From time (WIB)<input type="time" value={fromHour} onChange={e=>{setFromHour(e.target.value);setPage(1);}} /></label><label>To (WIB)<input type="date" value={to} onChange={e=>{setTo(e.target.value);setPage(1);}} /></label><label>To time (WIB)<input type="time" value={toHour} onChange={e=>{setToHour(e.target.value);setPage(1);}} /></label></div>
-      {isDetail && <nav className="weather-detail-nav" aria-label="Weather navigation"><button type="button" onClick={() => navigate('/weather')}>← Back to Weather Station</button><span>Historical chart and observation table</span></nav>}
+      {isDetail && <nav className="weather-detail-nav" aria-label="Weather navigation"><button type="button" onClick={() => navigate('/weather'+stationQuery)}>← Back to Weather Station</button><span>Historical chart and observation table</span></nav>}
     {!isDetail && !weatherLoading && !weatherError && !rows.length && <div className="weather-empty">No observations available for the selected range.</div>}
       {!isDetail && rows.length > 0 && <div className="weather-bulletin">
       <WeatherPanel title="Temperature" onOpen={() => openDetails('temperature_c')}><TemperatureSummary rows={dashboardRows} last={last} /></WeatherPanel>
@@ -222,12 +223,12 @@ export default function WeatherStation() {
       <WeatherPanel title="Wind Speed" onOpen={() => openDetails('wind_kmh')}><TrendMetric rows={dashboardRows} metricKey="wind_kmh" unit="km/h" label="wind speed" color="#3c8eae" /></WeatherPanel>
       <WeatherPanel title="Wind Gust" onOpen={() => openDetails('wind_gust_kmh')}><TrendMetric rows={dashboardRows} metricKey="wind_gust_kmh" unit="km/h" label="wind gust" color="#3c8eae" /></WeatherPanel>
       <WeatherPanel title="Wind Direction" onOpen={() => openDetails('wind_direction_deg')}><WindDirectionDial degrees={last?.wind_direction_deg} timestamp={last?.timestamp_utc} /></WeatherPanel>
-      <WeatherPanel title="Wind Rose" onOpen={() => navigate('/weather/wind-rose')}><WindRose rows={rows} /></WeatherPanel>
+      <WeatherPanel title="Wind Rose" onOpen={() => navigate('/weather/wind-rose'+stationQuery)}><WindRose rows={rows} /></WeatherPanel>
       <WeatherPanel title="Total Rain" onOpen={() => openDetails('rain_mm')}><RainAccumulationSummary rows={rows} /></WeatherPanel>
       <WeatherPanel title="Current Rain" onOpen={() => openDetails('rain_mm')}><div className="weather-readout"><strong>{number(Number.isFinite(last?.rain_mm) ? last.rain_mm : last?.precip_rate_mmh)} <small>{Number.isFinite(last?.rain_mm) ? "mm" : "mm/h"}</small></strong><p className="weather-summary-caption">Latest observation interval · {weatherWib(last?.timestamp_utc)} WIB</p><p>{Number.isFinite(last?.rain_mm) ? "Rainfall calculated from consecutive daily cumulative observations (mm)." : "Rain rate from WU (mm/h); interval accumulation unavailable."}</p></div></WeatherPanel>
       <WeatherPanel title="Rain Rate" onOpen={() => openDetails('precip_rate_mmh')}><TrendMetric rows={dashboardRows} metricKey="precip_rate_mmh" unit="mm/h" label="rain rate" color="#439e88" /></WeatherPanel>
     </div>}
-    {isDetail && !routeMetricKey && <div className="weather-empty" role="alert">Unknown weather parameter. <button type="button" onClick={() => navigate('/weather')}>Back to Weather Station</button></div>}
+    {isDetail && !routeMetricKey && <div className="weather-empty" role="alert">Unknown weather parameter. <button type="button" onClick={() => navigate('/weather'+stationQuery)}>Back to Weather Station</button></div>}
     {isDetail && routeMetricKey && <div className="weather-detail-stack">
       <section className="weather-panel weather-detail-chart"><div className="weather-table-top"><div><h2>{isWindRose ? "Wind Rose" : (metric.key === "temperature_c" ? "Temperature & Dew Point" : (["wind_kmh", "wind_gust_kmh"].includes(metric.key) ? "Wind Speed & Wind Gust" : metric.label))} — historical detail</h2><p>observations · {rows.length} points · WIB (UTC+7) · no gap interpolation</p></div><span className="weather-detail-unit">{isWindRose ? "counts" : metric.unit}</span></div>
 

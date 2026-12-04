@@ -25,17 +25,19 @@ export function mapWuObservation(row) {
     lat: row.lat, lon: row.lon,
   };
 }
-export async function loadWuWeather(authFetch, {from, to, signal, maxRows=20000}={}) {
+export async function loadWuWeather(authFetch, {from, to, signal, stationId, maxRows=20000}={}) {
   if (typeof authFetch !== 'function') throw new Error('Authenticated API client missing');
   const all=[]; let offset=0;
   while (offset < maxRows) {
     const params=new URLSearchParams({limit: String(Math.min(2000,maxRows-offset)),offset:String(offset)});
+    if (stationId) params.set('station_id',stationId);
     if (from) params.set('from',from);
     if (to) params.set('to',to);
     const response=await authFetch(`/api/v1/weather/wu/observations?${params}`, {signal});
     if(!response.ok) throw new Error(`Weather API HTTP ${response.status}`);
     const data=await response.json();
     if(!data?.ok || !Array.isArray(data.observations)) throw new Error('Invalid Weather API response');
+    if(stationId && (data.station_id!==stationId || data.observations.some(r=>r.station_id!==stationId))) throw Error("Weather station response mismatch");
     all.push(...data.observations.map(mapWuObservation));
     if(data.observations.length < Number(params.get('limit'))) break;
     offset += data.observations.length;

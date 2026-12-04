@@ -19,6 +19,30 @@ async def save_one(conn, entry):
         ON CONFLICT (station_id,observed_at) DO NOTHING RETURNING id
     ''', entry['station_id'],entry['observed_at'],entry['lat'],entry['lon'],entry['qc_status'],json.dumps(entry['values']))
 
+async def active_stations(conn, default):
+    # Preserve legacy collection if registry lookup fails.
+    try:
+        rows = await conn.fetch("""SELECT station_id FROM public.environmental_stations
+            WHERE is_active AND station_type='weather'
+              AND data_source='weather_underground' ORDER BY station_id""")
+    except asyncpg.PostgresError as exc:
+        if conn.is_closed():
+            raise
+        log.warning('station registry unavailable (%s); using legacy station', type(exc).__name__)
+        return [default]
+    return [r['station_id'] for r in rows]
+
+async def poll_stations(conn, stations, key):
+    for station in stations:
+        try:
+            result = await fetch_current(station,key)
+            rec = await save_one(conn,result)
+            log.info('station=%s observed_at=%s saved=%s qc=%s',station,result['observed_at'].isoformat(),bool(rec),result['qc_status'])
+        except (WUError,asyncpg.PostgresError) as exc:
+            log.warning('station=%s poll failed (%s)',station,type(exc).__name__)
+            if conn.is_closed():
+                raise
+
 async def run():
     key = os.environ.get('WU_API_KEY','')
     station = os.environ.get('WU_STATION_ID', '').strip()
@@ -34,14 +58,8 @@ async def run():
             log.warning('Collector already running; exiting to avoid duplicate schedules')
             return
         while True:
-            try:
-                result = await fetch_current(station,key)
-                rec = await save_one(conn,result)
-                log.info('station=%s observed_at=%s saved=%s qc=%s',station,result['observed_at'].isoformat(),bool(rec),result['qc_status'])
-            except (WUError,asyncpg.PostgresError) as exc:
-                # No remote request URLs or secrets logged.
-                log.warning('poll failed (%s)',type(exc).__name__)
-                if conn.is_closed(): raise
+            stations = await active_stations(conn, station)
+            await poll_stations(conn, stations, key)
             interval = int(os.getenv('WU_POLL_INTERVAL_SECONDS', '900'))
             if interval <= 0:
                 raise RuntimeError('WU_POLL_INTERVAL_SECONDS must be positive')

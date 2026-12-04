@@ -18,7 +18,8 @@ import PPK from "./pages/PPK.jsx";
 import BaseReferences from "./pages/BaseReferences.jsx";
 import BlastControl from "./pages/BlastControl.jsx";
 import SensorMonitoring from "./pages/SensorMonitoring.jsx";
-import WeatherStation from "./pages/WeatherStation.jsx";
+import EnvironmentalMonitoring from "./pages/EnvironmentalMonitoring.jsx";
+import SensorManagement from "./pages/SensorManagement.jsx";
 import RequireAuth from "./context/RequireAuth.jsx";
 import { useAuth } from "./context/AuthContext.jsx";
 function AuthenticatedApp() {
@@ -42,14 +43,15 @@ function AuthenticatedApp() {
           <Route path="/users" element={<Users />} />
           <Route path="/mfa/enroll" element={<MFAEnroll />} />
           <Route path="/settings" element={<Settings />} />
+          <Route path="/settings/sensors" element={<SensorManagement />} />
           <Route path="/audit-log" element={<AuditLogPage />} />
           <Route path="/uploads" element={<Uploads />} />
           <Route path="/ppk" element={<PPK />} />
           <Route path="/base-references" element={<BaseReferences />} />
             <Route path="/blast" element={<BlastControl />} />
             <Route path="/sensors" element={<SensorMonitoring />} />
-            <Route path="/weather" element={<WeatherStation />} />
-            <Route path="/weather/:metricSlug" element={<WeatherStation />} />
+            <Route path="/weather" element={<EnvironmentalMonitoring />} />
+            <Route path="/weather/:metricSlug" element={<EnvironmentalMonitoring />} />
         </Routes>
       </div>
       <TopBar />
