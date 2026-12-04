@@ -130,6 +130,8 @@ app.include_router(auth.router)
 app.include_router(model_ops.router)
 app.include_router(weather.router)
 app.include_router(wu_weather.router)
+from apps.api.routers.v1 import environment_management
+app.include_router(environment_management.router)
 app.include_router(ppk.router)
 app.include_router(base_references.router)
 app.include_router(sensors.router)

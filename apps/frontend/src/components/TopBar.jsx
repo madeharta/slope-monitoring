@@ -58,7 +58,7 @@ export default function TopBar() {
     { key: "alarms", label: "Alarms", icon: I.bell, onClick: () => setNav("alarms") },
     { key: "uploads", label: "Uploads", icon: I.map, onClick: () => nav("/uploads") },
     { key: "devices", label: "Devices", icon: I.dash, onClick: () => nav("/devices") },
-    { key: "weather", label: "Weather Station", icon: I.chart, onClick: () => { nav("/weather"); setNav("weather"); } },
+    { key: "weather", label: "Environmental Monitoring", icon: I.chart, onClick: () => { nav("/weather"); setNav("weather"); } },
   ];
 
   useEffect(() => {
@@ -200,6 +200,11 @@ export default function TopBar() {
               <button role="menuitem" onClick={() => { setProfileOpen(false); nav("/blast"); setNav("blast"); }}>
                 Blast Control
               </button>
+              {auth?.role === "admin" && (
+                <button role="menuitem" onClick={() => { setProfileOpen(false); nav("/settings/sensors"); }}>
+                  Sensor Management
+                </button>
+              )}
               <button role="menuitem" onClick={() => { setProfileOpen(false); nav("/settings"); }}>
                 Settings
               </button>
