@@ -38,7 +38,7 @@ def test_schema_state(endpoint, result, status):
             body=asyncio.run(ppk.list_experimental_ppk_qa_rovers(request=None,user=TokenPayload(sub='1001', role='viewer', mfa_verified=False),site_id='ITB-STAGING-01'))
             assert body['rovers']==[]
         else:
-            body=asyncio.run(ppk.list_experimental_ppk_qa_solutions(request=None,user=TokenPayload(sub='1001', role='viewer', mfa_verified=False),site_id='ITB-STAGING-01',rover_device_id='ROVER-B1-02',limit=500,time_range='all'))
+            body=asyncio.run(ppk.list_experimental_ppk_qa_solutions(request=None,user=TokenPayload(sub='1001', role='viewer', mfa_verified=False),site_id='ITB-STAGING-01',rover_device_id='ROVER-B1-02',limit=500,time_range='all',from_date=None,to_date=None))
             assert body['rows']==[]
             assert body['reference_type']=='PROVISIONAL_SPP'
             assert body['validation_status']=='unvalidated'
@@ -52,4 +52,4 @@ def test_other_sqlstate_propagates(endpoint):
             if endpoint=='rovers':
                 asyncio.run(ppk.list_experimental_ppk_qa_rovers(request=None,user=TokenPayload(sub='1001', role='viewer', mfa_verified=False),site_id='ITB-STAGING-01'))
             else:
-                asyncio.run(ppk.list_experimental_ppk_qa_solutions(request=None,user=TokenPayload(sub='1001', role='viewer', mfa_verified=False),site_id='ITB-STAGING-01',rover_device_id='ROVER-B1-02',limit=500,time_range='all'))
+                asyncio.run(ppk.list_experimental_ppk_qa_solutions(request=None,user=TokenPayload(sub='1001', role='viewer', mfa_verified=False),site_id='ITB-STAGING-01',rover_device_id='ROVER-B1-02',limit=500,time_range='all',from_date=None,to_date=None))

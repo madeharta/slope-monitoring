@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query, Request
+from typing import Literal
 
 
 def _qa_schema_missing(exc: Exception) -> bool:
@@ -206,6 +207,9 @@ async def list_experimental_ppk_qa_solutions(
     limit: int = Query(default=500, ge=1, le=2000),
     time_range: str = Query(default='all', pattern='^(all|24h|7d|30d)$'),
     cursor: str | None = None,
+    order: Literal["oldest", "newest"] = "oldest",
+    from_date: str | None = Query(default=None),
+    to_date: str | None = Query(default=None),
 ) -> dict:
     """Read-only experimental QA. Cursor is a deterministic epoch+id position.
 
@@ -248,37 +252,62 @@ async def list_experimental_ppk_qa_solutions(
     valid_start = datetime(2017, 1, 1, tzinfo=timezone.utc)
     valid_until = datetime(2027, 1, 1, tzinfo=timezone.utc)
     cutoff = None
+    upper_cutoff = None
     if time_range != 'all':
         delta = {'24h': 86400, '7d': 604800, '30d': 2592000}[time_range]
         cutoff = (now - gps_epoch).total_seconds() + 18 - delta
 
+    # PPK_DYNAMIC_FILTER_V1: inclusive WIB calendar dates, exclusive upper bound.
+    if from_date is not None or to_date is not None:
+        from datetime import date, time
+        if not from_date or not to_date or time_range != 'all':
+            raise HTTPException(status_code=422, detail="Provide both dates with time_range=all")
+        try:
+            first = date.fromisoformat(from_date)
+            last = date.fromisoformat(to_date)
+            if first.isoformat() != from_date or last.isoformat() != to_date or first > last:
+                raise ValueError("invalid date range")
+            wib = timezone(timedelta(hours=7))
+            start = datetime.combine(first, time.min, tzinfo=wib).astimezone(timezone.utc)
+            end = datetime.combine(last + timedelta(days=1), time.min, tzinfo=wib).astimezone(timezone.utc)
+            if start < valid_start or end > valid_until:
+                raise ValueError("outside verified GPS/UTC offset interval")
+        except (ValueError, OverflowError) as exc:
+            raise HTTPException(status_code=422, detail="Invalid date range or outside verified GPS/UTC interval") from exc
+        cutoff = (start - gps_epoch).total_seconds() + 18
+        upper_cutoff = (end - gps_epoch).total_seconds() + 18
+
     offset = parse_cursor(cursor)
+    direction, comparator = ("DESC", "<") if order == "newest" else ("ASC", ">")
     await require_active_ppk_qa_user(request, user)
     require_ppk_qa_site_access(user, site_id)
     pool = get_ppk_qa_pool(request)
     availability_status = 'available'
     try:
         async with pool.acquire() as conn:
-            rows = await conn.fetch("""
+            rows = await conn.fetch(f"""
                 SELECT id,site_id,base_device_id,rover_device_id,source_pos_sha256,
                        gps_week,gps_tow_s,latitude_deg,longitude_deg,
                        ellipsoidal_height_m,rtklib_quality,satellite_count,
                        sdn_m,sde_m,sdu_m,sdne_m,sdeu_m,sdun_m,age_s,ratio,
-                       reference_type,validation_status,schema_version,created_at
+                       reference_type,validation_status,schema_version,created_at,
+                       base_reference_version_id
                 FROM public.ppk_qa_experimental_solutions
                 WHERE site_id=$1
                   AND ($2::text IS NULL OR rover_device_id=$2)
                   AND ($3::double precision IS NULL OR
                        (gps_week::double precision*604800.0+gps_tow_s)>=$3)
+                  AND ($8::double precision IS NULL OR
+                       (gps_week::double precision*604800.0+gps_tow_s)<$8)
                   AND ($4::int IS NULL OR
-                       (gps_week,gps_tow_s,id) > ($4::int,$5::double precision,$6::bigint))
-                ORDER BY gps_week ASC,gps_tow_s ASC,id ASC
+                       (gps_week,gps_tow_s,id) {comparator} ($4::int,$5::double precision,$6::bigint))
+                ORDER BY gps_week {direction},gps_tow_s {direction},id {direction}
                 LIMIT $7
             """, site_id, rover_device_id, cutoff,
                 offset[0] if offset else None,
                 offset[1] if offset else None,
                 offset[2] if offset else None,
-                limit + 1)
+                limit + 1, upper_cutoff)
     except Exception as exc:
         if not _qa_schema_missing(exc):
             raise
@@ -305,8 +334,8 @@ async def list_experimental_ppk_qa_solutions(
             item['gps_utc_offset_s'] = None
             item['time_conversion_status'] = 'OFFSET_UNVERIFIED'
         item['created_at'] = r['created_at'].isoformat() if r['created_at'] else None
-        # Storage v1 has no reference version or deterministic job FK.
-        item['base_reference_version'] = None
+        # Migration 035 adds nullable reference provenance; no job FK.
+        item['base_reference_version'] = item.pop('base_reference_version_id')
         item['processing_job_id'] = None
         results.append(item)
     return {
@@ -316,7 +345,8 @@ async def list_experimental_ppk_qa_solutions(
         'scope': 'EXPERIMENTAL_ENGINE_QA_ONLY',
         'applied_filters': {
             'site_id': site_id, 'rover_device_id': rover_device_id,
-            'time_range': time_range, 'limit': limit,
+            'time_range': time_range, 'limit': limit, 'order': order,
+            **({'from_date': from_date, 'to_date': to_date} if from_date is not None else {}),
         },
         'reference_type': 'PROVISIONAL_SPP',
         'validation_status': 'unvalidated',
