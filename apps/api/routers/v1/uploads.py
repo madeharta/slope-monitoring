@@ -1,15 +1,22 @@
 from __future__ import annotations
 
-from datetime import datetime
+import asyncio
+import tempfile
+from starlette.responses import StreamingResponse
+from datetime import date, datetime
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from apps.api.dependencies import get_db_pool, require_role
 from common.audit import AuditLog
 from common.errors import NotFoundError
 from common.security import TokenPayload
 from services.ingestion_service.file_upload_repository import FileUploadRepository
+
+from apps.api.routers.v1.upload_bulk import bounds, manifest, select_metadata, build_archive, check_disk, SPOOL
+
+_bulk_slots = asyncio.Semaphore(1)
 
 router = APIRouter(prefix="/api/v1/uploads", tags=["uploads"])
 
@@ -76,6 +83,93 @@ async def list_uploads(
             for row in rows
         ],
     }
+
+
+@router.get("/bulk/devices")
+async def bulk_devices(request: Request, user: TokenPayload = Depends(require_role("operator"))):
+    async with get_db_pool(request).acquire() as conn:
+        rows = await conn.fetch("SELECT DISTINCT device_id FROM file_uploads ORDER BY device_id")
+    return {"devices": [r["device_id"] for r in rows if r["device_id"]]}
+
+
+@router.get("/bulk/preview")
+async def bulk_preview(request: Request, start: date, end: date,
+                       device_id: str | None = Query(default=None, max_length=128),
+                       user: TokenPayload = Depends(require_role("operator"))):
+    try:
+        lo, hi = bounds(start, end)
+        async with get_db_pool(request).acquire() as conn:
+            entries, size, token = manifest(await select_metadata(conn, lo, hi, device_id))
+        check_disk(size)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"archive_bytes": size, "selection": token}
+
+
+class _ArchiveResponse(StreamingResponse):
+    def __init__(self, out, size, start, end):
+        self.out = out
+        async def chunks():
+            while True:
+                chunk = out.read(256*1024)
+                if not chunk:
+                    break
+                yield chunk
+        super().__init__(chunks(), media_type="application/zip", headers={
+            "Content-Disposition": f'attachment; filename="MAGRIS_{start}_{end}.zip"',
+            "Content-Length": str(size), "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff", "X-Accel-Buffering": "no"})
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            try:
+                self.out.close()
+            finally:
+                _bulk_slots.release()
+
+
+@router.get("/bulk/archive")
+async def bulk_archive(request: Request, start: date, end: date,
+                       selection: str = Query(min_length=64, max_length=64),
+                       device_id: str | None = Query(default=None, max_length=128),
+                       user: TokenPayload = Depends(require_role("operator"))):
+    if _bulk_slots.locked():
+        raise HTTPException(429, "Export busy; retry shortly.")
+    await _bulk_slots.acquire()
+    out = None
+    handed_off = False
+    try:
+        pool = get_db_pool(request)
+        lo, hi = bounds(start, end)
+        async with pool.acquire() as conn:
+            async with conn.transaction(isolation="repeatable_read", readonly=True):
+                entries, size, token = manifest(await select_metadata(conn, lo, hi, device_id))
+                if selection != token:
+                    raise HTTPException(409, "Upload selection changed; preview again.")
+                check_disk(size)
+                out = tempfile.TemporaryFile(mode="w+b", dir=SPOOL)
+                await build_archive(conn, entries, size, out)
+        # One audit event per archive; first selected real file is the FK-like
+        # anchor, NOT the archive fingerprint. Full scope is explicit in metadata.
+        await AuditLog(pool).record(actor_user_id=user.sub, action="upload.download_bulk",
+            target_type="file_upload", target_id=entries[0][0],
+            new_value={"scope": "bulk_archive", "anchor_file": entries[0][0],
+                       "selection": token, "device_id": device_id, "start": str(start),
+                       "end": str(end), "file_count": len(entries), "archive_bytes": size})
+        response = _ArchiveResponse(out, size, start, end)
+        handed_off = True
+        return response
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    finally:
+        if not handed_off:
+            try:
+                if out is not None:
+                    out.close()
+            finally:
+                _bulk_slots.release()
 
 
 @router.get("/{file_name}/download")
