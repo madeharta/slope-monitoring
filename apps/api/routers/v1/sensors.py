@@ -349,18 +349,63 @@ async def get_rawx_availability(
             "scanned_candidates":scanned}
 
 
+# MAGRIS_ANALYTICS_PAGINATION_V1: opt-in, legacy transport unchanged.
+def _page_cursor(scope, row, time_key, id_key):
+    import base64, json
+    return base64.urlsafe_b64encode(json.dumps([scope, _iso(row[time_key]), row[id_key]],
+        separators=(",", ":")).encode()).decode().rstrip("=")
+
+
+def _read_page_cursor(cursor, scope):
+    import base64, json
+    from fastapi import HTTPException
+    if cursor is None:
+        return None
+    try:
+        value = json.loads(base64.b64decode(cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True))
+        if not isinstance(value, list) or len(value) != 3 or value[0] != scope:
+            raise ValueError()
+        t = datetime.fromisoformat(value[1])
+        i = value[2]
+        if t.utcoffset() is None or type(i) is not int or not 0 <= i < (2**31 if scope[0] == "waveform" else 2**63):
+            raise ValueError()
+        return t, i
+    except (ValueError, TypeError, OverflowError, UnicodeError):
+        raise HTTPException(422, "Invalid cursor for selected scope") from None
+
+
 @router.get("/accel/events")
 async def list_accel_events(
     request: Request,
     site_id: str | None = None,
     device_id: str | None = None,
     limit: int = Query(default=50, ge=1, le=200),
+    paged: bool = False,
+    cursor: str | None = Query(default=None, max_length=2048),
+    from_time: datetime | None = Query(default=None, alias="from"),
+    to_time: datetime | None = Query(default=None, alias="to"),
     user: TokenPayload = Depends(require_role("viewer")),
 ) -> dict:
     pool = get_db_pool(request)
-    rows = await SensorReadRepository(pool).list_accel_events(
-        site_id=site_id, device_id=device_id, limit=limit,
-    )
+    from fastapi import HTTPException
+    repository = SensorReadRepository(pool)
+    page = None
+    if paged:
+        if not site_id or not device_id:
+            raise HTTPException(422, "site_id and device_id required for paged events")
+        if any(t is not None and t.utcoffset() is None for t in (from_time, to_time)) or (from_time and to_time and from_time >= to_time):
+            raise HTTPException(422, "Valid timezone-aware window required")
+        scope = ["events", site_id, device_id, _iso(from_time), _iso(to_time)]
+        rows = await repository.list_accel_events_page(site_id=site_id, device_id=device_id,
+            from_time=from_time, to_time=to_time, after=_read_page_cursor(cursor, scope), limit=limit)
+        more = len(rows) > limit
+        rows = rows[:limit]
+        page = {"next_cursor": _page_cursor(scope, rows[-1], "event_start", "event_id") if more else None,
+                "has_more": more}
+    else:
+        if cursor is not None or from_time is not None or to_time is not None:
+            raise HTTPException(422, "paged=true required for cursor or date filter")
+        rows = await repository.list_accel_events(site_id=site_id, device_id=device_id, limit=limit)
     # RAW existence is authoritative; event.sample_count is metadata, not proof.
     raw_by_file = {}
     if rows:
@@ -381,6 +426,7 @@ async def list_accel_events(
         "schema_version": "sensor.accel.events.v1",
         "source": "actual",
         "validation_status": "unvalidated",
+        **({"pagination": page} if page is not None else {}),
         "events": [{
             "event_id": r["event_id"], "site_id": r["site_id"],
             "device_id": r["device_id"],
@@ -413,11 +459,28 @@ async def get_accel_waveform(
     file_name: str,
     device_id: str | None = None,
     max_points: int = Query(default=DEFAULT_MAX_POINTS, ge=2, le=HARD_MAX_POINTS),
+    full_resolution: bool = False,
+    cursor: str | None = Query(default=None, max_length=2048),
     user: TokenPayload = Depends(require_role("viewer")),
 ) -> dict:
-    result = await SensorReadRepository(get_db_pool(request)).get_accel_waveform(
-        file_name=file_name, device_id=device_id, max_points=max_points,
-    )
+    from fastapi import HTTPException
+    repository = SensorReadRepository(get_db_pool(request))
+    page = None
+    if full_resolution:
+        if not device_id:
+            raise HTTPException(422, "device_id required for full-resolution waveform")
+        scope = ["waveform", file_name, device_id]
+        total, rows = await repository.get_accel_waveform_page(file_name=file_name, device_id=device_id,
+            after=_read_page_cursor(cursor, scope), limit=max_points)
+        more = len(rows) > max_points
+        rows = rows[:max_points]
+        page = {"next_cursor": _page_cursor(scope, rows[-1], "time", "sample_index") if more else None,
+                "has_more": more}
+        result = {"total_samples": total, "returned_samples": len(rows), "stride": 1, "rows": rows}
+    else:
+        if cursor is not None:
+            raise HTTPException(422, "full_resolution=true required for cursor")
+        result = await repository.get_accel_waveform(file_name=file_name, device_id=device_id, max_points=max_points)
     stride = result["stride"]
     return {
         "schema_version": "sensor.accel.waveform.v1",
@@ -433,6 +496,7 @@ async def get_accel_waveform(
             "stride": stride,
             "note": "Display transport only; raw persisted samples remain authoritative.",
         },
+        **({"pagination": page} if page is not None else {}),
         "rows": [{
             "timestamp_utc": _iso(r["time"]),
             "device_id": r["device_id"], "sample_index": r["sample_index"],

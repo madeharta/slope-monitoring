@@ -260,3 +260,56 @@ class SensorReadRepository:
             rows = await conn.fetch(query, *args, stride)
         return {"total_samples": total, "returned_samples": len(rows),
                 "stride": stride, "rows": rows}
+
+    async def list_accel_events_page(self, *, site_id, device_id, from_time, to_time, after, limit):
+        clauses, args = [], []
+        def bind(value):
+            args.append(value)
+            return f"${len(args)}"
+        for column, value, op in (("e.site_id", site_id, "="), ("e.device_id", device_id, "="),
+                                  ("e.event_end", from_time, ">="), ("e.event_start", to_time, "<=")):
+            if value is not None:
+                clauses.append(f"{column} {op} {bind(value)}")
+        if after is not None:
+            clauses.append(f"(e.event_start, e.event_id) < ({bind(after[0])}, {bind(after[1])})")
+        where = "WHERE " + " AND ".join(clauses) if clauses else ""
+        query = f"""
+            SELECT e.event_id, e.site_id, e.device_id, e.blast_command_id,
+                   e.source_file, e.communication_mode, e.schema_version,
+                   e.event_start, e.event_end, e.sample_count, e.duration_ms,
+                   e.observed_sample_rate_hz, e.median_gap_ms, e.max_gap_ms,
+                   e.quality_gate_status, e.quality_reasons,
+                   e.adxl355_ppa_g, e.adxl355_ppv_mm_s,
+                   e.mpu9250_ppa_g, e.mpu9250_ppv_mm_s,
+                   e.validation_status, f.upload_origin,
+                   f.received_at AS source_received_at
+            FROM blast_event_records e
+            LEFT JOIN file_uploads f ON f.file_name = e.source_file
+            {where}
+            ORDER BY e.event_start DESC, e.event_id DESC
+            LIMIT {bind(limit + 1)}
+        """
+        async with self._pool.acquire() as conn:
+            return await conn.fetch(query, *args)
+
+    async def get_accel_waveform_page(self, *, file_name, device_id, after, limit):
+        args = [file_name, device_id]
+        where = "file_name = $1 AND device_id = $2"
+        page_where = where
+        if after is not None:
+            args.extend(after)
+            page_where += " AND (time, sample_index) > ($3, $4)"
+        args.append(limit + 1)
+        async with self._pool.acquire() as conn:
+            async with conn.transaction(isolation="repeatable_read", readonly=True):
+                total = int(await conn.fetchval(
+                    f"SELECT count(*) FROM accel_raw_samples WHERE {where}", file_name, device_id))
+                rows = await conn.fetch(f"""
+                    SELECT time, device_id, sample_index,
+                           adxl355_x_mps2, adxl355_y_mps2, adxl355_z_mps2,
+                           mpu9250_x_mps2, mpu9250_y_mps2, mpu9250_z_mps2,
+                           blast_command_id, file_name
+                    FROM accel_raw_samples WHERE {page_where}
+                    ORDER BY time, sample_index LIMIT ${len(args)}
+                """, *args)
+        return total, rows
