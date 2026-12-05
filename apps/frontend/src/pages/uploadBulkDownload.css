@@ -1,0 +1,17 @@
+.upload-bulk-dialog { width:min(460px, calc(100vw - 40px)); border:1px solid #d4dce1; border-radius:12px; padding:24px; color:var(--text,#172c3a); background:var(--panel,#fff); box-sizing:border-box; }
+.upload-bulk-dialog::backdrop { background:rgba(15,30,40,.45); }
+.upload-bulk-dialog h2 { font-size:18px; margin:0 0 20px; }
+.upload-bulk-dialog label { display:grid; gap:6px; font-size:13px; margin-bottom:12px; }
+.upload-bulk-dialog input,.upload-bulk-dialog select { width:100%; min-width:0; padding:10px; border:1px solid #cdd7de; border-radius:6px; background:#f5f7fa; color:#172c3a; box-sizing:border-box; }
+.upload-bulk-dates { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+.upload-bulk-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:20px; }
+.upload-bulk-size { font-size:22px; overflow-wrap:anywhere; }
+@media(max-width:420px){.upload-bulk-dates{grid-template-columns:1fr;}}
+
+/* Upload History only: use the full content area, retaining .l2 page padding. */
+.uploads-page > .uploads-panel { width:100%; max-width:none; min-width:0; margin:0; box-sizing:border-box; }
+.uploads-page .uploads-table { width:100%; }
+.uploads-page .uploads-heading { width:100%; box-sizing:border-box; }
+.uploads-page .uploads-heading-action { margin-inline-start:auto; flex-shrink:0; }
+.uploads-page .uploads-heading-action > .admin-btn { border:1px solid var(--line); background:var(--raise); color:var(--ink-2); box-shadow:none; }
+@media(max-width:600px){ .uploads-page .uploads-heading-action { margin-inline-start:auto; } }

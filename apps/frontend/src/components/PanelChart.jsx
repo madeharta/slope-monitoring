@@ -19,7 +19,7 @@ const TXT = "#8a8b95", GRID = "#1c1c22", RULE = "#26262d", AXLBL = "#7c7d87";
 export default function PanelChart({
   height = 260, series = [], left = null, right = null,
   bands = [], hlines = [], vlines = [],
-  axisFontSize = 9.5, xTimeMode = "clock", timeRange = null,
+  axisFontSize = 9.5, xTimeMode = "clock", timeRange = null, clockTooltipWib = false,
 }) {
   const ref = useRef(null);
   const chartRef = useRef(null);
@@ -149,11 +149,17 @@ export default function PanelChart({
           const delta = Number.isFinite(timestamp) ? ((timestamp - firstTime) / 1000).toFixed(3) : "—";
           const values = items.map((i) => `${i.marker} ${i.seriesName}: ${i.value?.[1] == null ? "—" : Number(i.value[1]).toFixed(3)} mm/s`).join("<br/>");
           return `${at}<br/>Elapsed ${delta} s<br/>${values}`;
+        }} : clockTooltipWib ? { formatter: (items) => {
+          if (!items?.length) return "";
+          const timestamp = Number(items[0].axisValue);
+          const at = Number.isFinite(timestamp) ? `${wib.format(new Date(timestamp))} WIB` : "Time unavailable";
+          const values = items.map((i) => `${i.marker} ${i.seriesName}: ${typeof i.value?.[1] === "number" && Number.isFinite(i.value[1]) ? i.value[1] : "—"}`).join("<br/>");
+          return `${at}<br/>${values}`;
         }} : {}),
         axisPointer: { type: "cross", lineStyle: { color: RULE }, crossStyle: { color: RULE } },
       },
     }, true);
-  }, [series, left, right, bands, hlines, vlines, variant, axisFontSize, xTimeMode, timeRange?.from, timeRange?.to]);
+  }, [series, left, right, bands, hlines, vlines, variant, axisFontSize, xTimeMode, clockTooltipWib, timeRange?.from, timeRange?.to]);
 
   return <div ref={ref} style={{ width: "100%", height }} />;
 }

@@ -256,22 +256,10 @@ export default function BlastControl() {
 
         <div>
           <h1 style={{ fontSize: 18, fontWeight: 650 }}>
-            Blast Control — LoRa v1.6
+            Blast Control
           </h1>
-          <div className="sub">
-            The web/server is responsible until BASE receives the configuration.
-            Trigger distribution from BASE to rovers over LoRa is managed by ITB.
-          </div>
+          <div className="sub">Manage blast monitoring commands and device acknowledgments.</div>
         </div>
-      </div>
-
-      <div className="blast-warning">
-        <strong>COMMAND STATE ≠ FIELD ACKNOWLEDGEMENT</strong>
-        <span>
-          TriggerStart=1 means the command has been stored on the server.
-          This does not prove that the rover has received the trigger or is ARMED,
-          detected a blast, or completed recording.
-        </span>
       </div>
 
       <div style={{

@@ -2,7 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext.jsx";
 import PanelChart from "../components/PanelChart.jsx";
-import { estimateAccelVelocity } from "./accelVelocity.js";
+import AnalysisEventExplorer from "./AnalysisEventExplorer.jsx";
+import {loadHistoricalEvents} from "./analysisPagination.js";
+import {formatWib, timeMs} from "./analysisEventData.js";
 import { getPalette } from "../theme";
 import { useStore } from "../store";
 import {
@@ -16,6 +18,8 @@ import "./sensors.css";
 import GnssSynchronizationQA from "./GnssSynchronizationQA.jsx";
 import SatelliteQualityQA from "./SatelliteQualityQA.jsx";
 
+// Internal diagnostics remain available in source, but do not render or fetch by default.
+const SHOW_INTERNAL_QA = false;
 const SOURCE_ACTUAL = "actual";
 const SOURCE_REFERENCE = "reference";
 const SOURCE_SYNTHETIC = "synthetic";
@@ -107,8 +111,8 @@ function sourceDefaults(source) {
       to: "",
       dataType: "all",
       fixType: "all",
-      validation: "all",
-      quality: "all",
+
+
     };
   }
   if (source === SOURCE_SYNTHETIC) {
@@ -121,8 +125,8 @@ function sourceDefaults(source) {
       to: "",
       dataType: "all",
       fixType: "all",
-      validation: "all",
-      quality: "all",
+
+
     };
   }
   return {
@@ -134,8 +138,8 @@ function sourceDefaults(source) {
     to: "",
     dataType: "all",
     fixType: "all",
-    validation: "all",
-    quality: "all",
+
+
   };
 }
 
@@ -143,8 +147,8 @@ function actualApiWindow(f) {
   if (f.range === "all") return { from: null, to: null };
 
   if (f.range === "custom") {
-    const fromDate = f.from ? new Date(f.from) : null;
-    const toDate = f.to ? new Date(f.to) : null;
+    const fromDate = f.from ? new Date(`${f.from}+07:00`) : null;
+    const toDate = f.to ? new Date(`${f.to}+07:00`) : null;
 
     return {
       from: fromDate && Number.isFinite(fromDate.getTime()) ? fromDate.toISOString() : null,
@@ -167,8 +171,8 @@ function actualApiWindow(f) {
 function rangeBounds(rows, f) {
   if (!rows.length) return [null, null];
   if (f.range === "custom") {
-    const from = f.from ? new Date(f.from).getTime() : null;
-    const to = f.to ? new Date(f.to).getTime() : null;
+    const from = f.from ? new Date(`${f.from}+07:00`).getTime() : null;
+    const to = f.to ? new Date(`${f.to}+07:00`).getTime() : null;
     return [Number.isFinite(from) ? from : null, Number.isFinite(to) ? to : null];
   }
   if (f.range === "all") return [null, null];
@@ -186,12 +190,6 @@ function filterGnss(rows, f) {
     if (from != null && t < from) return false;
     if (to != null && t > to) return false;
     if (f.fixType !== "all" && String(r.gnss_fix_type) !== f.fixType) return false;
-    if (f.validation !== "all" && String(r.validation_status || "unvalidated") !== f.validation) return false;
-    if (
-      f.quality !== "all" &&
-      r.quality_flag != null &&
-      String(r.quality_flag) !== f.quality
-    ) return false;
     return true;
   });
 }
@@ -199,8 +197,6 @@ function filterGnss(rows, f) {
 function filterEvents(rows, f) {
   return rows.filter((e) => {
     if (f.deviceId && e.device_id && e.device_id !== f.deviceId) return false;
-    if (f.validation !== "all" && String(e.validation_status || "unvalidated") !== f.validation) return false;
-    if (f.quality !== "all" && String(e.quality_gate_status || "unavailable") !== f.quality) return false;
     return true;
   });
 }
@@ -234,23 +230,6 @@ function gnssStats(rows) {
   };
 }
 
-function waveformStats(rows, prefix) {
-  if (!rows.length) return { peak: null, rms: null };
-  const mags = rows.map((r) => {
-    const x = Number(r[`${prefix}_x_mps2`]);
-    const y = Number(r[`${prefix}_y_mps2`]);
-    const z = Number(r[`${prefix}_z_mps2`]);
-    return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)
-      ? Math.sqrt(x * x + y * y + z * z)
-      : null;
-  }).filter(Number.isFinite);
-  if (!mags.length) return { peak: null, rms: null };
-  return {
-    peak: Math.max(...mags),
-    rms: Math.sqrt(mags.reduce((a, v) => a + v * v, 0) / mags.length),
-  };
-}
-
 function formatDuration(ms) {
   if (ms == null || !Number.isFinite(ms)) return "—";
   if (ms < 1000) return `${Math.round(ms)} ms`;
@@ -273,11 +252,8 @@ export default function SensorMonitoring() {
   const [rawxSummary, setRawxSummary] = useState(null);
   const [gnssWindow, setGnssWindow] = useState(null);
   const [rawEvents, setRawEvents] = useState([]);
-  const [eventFile, setEventFile] = useState("");
-  const [wave, setWave] = useState([]);
-  const [waveMeta, setWaveMeta] = useState(null);
+  const [eventRange, setEventRange] = useState(null);
   const [busy, setBusy] = useState(false);
-  const [waveBusy, setWaveBusy] = useState(false);
   const [error, setError] = useState("");
   const [lastAppliedAt, setLastAppliedAt] = useState(null);
 
@@ -351,31 +327,11 @@ export default function SensorMonitoring() {
     };
   }, [applied.source, gnssWindow, stats, gnss.length]);
 
-  const adxlStats = useMemo(() => waveformStats(wave, "adxl355"), [wave]);
-  const mpuStats = useMemo(() => waveformStats(wave, "mpu9250"), [wave]);
-  const adxlVelocity = useMemo(() => estimateAccelVelocity(wave, "adxl355", waveMeta || {}), [wave, waveMeta]);
-  const mpuVelocity = useMemo(() => estimateAccelVelocity(wave, "mpu9250", waveMeta || {}), [wave, waveMeta]);
-
   const latest = stats.latest;
-  const event = events.find((e) => e.source_file === eventFile) || null;
 
   const fixOptions = useMemo(
     () => [...new Set(rawGnss.map((r) => r.gnss_fix_type).filter((v) => v != null).map(String))].sort(),
     [rawGnss],
-  );
-  const validationOptions = useMemo(
-    () => [...new Set([
-      ...rawGnss.map((r) => r.validation_status),
-      ...rawEvents.map((e) => e.validation_status),
-    ].filter(Boolean))].sort(),
-    [rawGnss, rawEvents],
-  );
-  const qualityOptions = useMemo(
-    () => [...new Set([
-      ...rawGnss.map((r) => r.quality_flag),
-      ...rawEvents.map((e) => e.quality_gate_status),
-    ].filter(Boolean))].sort(),
-    [rawGnss, rawEvents],
   );
 
   const dirty = JSON.stringify(draft) !== JSON.stringify(applied);
@@ -391,13 +347,14 @@ export default function SensorMonitoring() {
 
   async function applyFilters() {
     const next = { ...draft };
+    const nextWindow = actualApiWindow(next);
     if (next.source === SOURCE_ACTUAL && (!next.siteId || !next.deviceId)) {
       setError("Select a site and device before applying filters.");
       return;
     }
 
     if (next.range === "custom") {
-      const apiWindow = actualApiWindow(next);
+      const apiWindow = nextWindow;
       if (!apiWindow.from || !apiWindow.to) {
         setError("A custom time range requires valid From and To timestamps.");
         return;
@@ -410,11 +367,8 @@ export default function SensorMonitoring() {
 
     setBusy(true);
     setError("");
-    setWave([]);
-    setWaveMeta(null);
     setGnssWindow(null);
     setRawxSummary(null);
-    setEventFile("");
 
     try {
       let nextGnss = [];
@@ -426,33 +380,31 @@ export default function SensorMonitoring() {
         const requests = [];
 
         if (wantsGnss) {
-          // RAWX presence is independent of PPK position availability.
-          const rawxParams = new URLSearchParams({ site_id: next.siteId });
-          const rawxWindow = actualApiWindow(next);
-          if (rawxWindow.from) rawxParams.set("from", rawxWindow.from);
-          if (rawxWindow.to) rawxParams.set("to", rawxWindow.to);
-          requests.push(authFetch(`/api/v1/sensors/gnss/rawx/availability?${rawxParams}`)
-            .then(async (r) => {
-              const b = await r.json().catch(() => ({}));
-              if (!r.ok) throw new Error(b.detail || `RAWX HTTP ${r.status}`);
-              setRawxSummary(b);
-            }));
+          if (SHOW_INTERNAL_QA) {
+            // RAWX presence is independent of PPK position availability.
+            const rawxParams = new URLSearchParams({ site_id: next.siteId });
+            const rawxWindow = nextWindow;
+            if (rawxWindow.from) rawxParams.set("from", rawxWindow.from);
+            if (rawxWindow.to) rawxParams.set("to", rawxWindow.to);
+            requests.push(authFetch(`/api/v1/sensors/gnss/rawx/availability?${rawxParams}`)
+              .then(async (r) => {
+                const b = await r.json().catch(() => ({}));
+                if (!r.ok) throw new Error(b.detail || `RAWX HTTP ${r.status}`);
+                setRawxSummary(b);
+              }));
+          }
           const params = new URLSearchParams({
             site_id: next.siteId,
             device_id: next.deviceId,
             max_points: "5000",
           });
 
-          const apiWindow = actualApiWindow(next);
+          const apiWindow = nextWindow;
           if (apiWindow.from) params.set("from", apiWindow.from);
           if (apiWindow.to) params.set("to", apiWindow.to);
 
           if (next.fixType !== "all") {
             params.set("gnss_fix_type", next.fixType);
-          }
-
-          if (next.validation !== "all") {
-            params.set("validation_status", next.validation);
           }
 
           requests.push(
@@ -469,13 +421,8 @@ export default function SensorMonitoring() {
 
         if (wantsAccel) {
           requests.push(
-            authFetch(
-              `/api/v1/sensors/accel/events?site_id=${encodeURIComponent(next.siteId)}&device_id=${encodeURIComponent(next.deviceId)}&limit=50`,
-            ).then(async (r) => {
-              const b = await r.json().catch(() => ({}));
-              if (!r.ok) throw new Error(b.detail || `Events HTTP ${r.status}`);
-              nextEvents = b.events || [];
-            }),
+            loadHistoricalEvents({authFetch,siteId:next.siteId,deviceId:next.deviceId,range:nextWindow})
+              .then(rows => { nextEvents = rows; }),
           );
         }
 
@@ -490,6 +437,7 @@ export default function SensorMonitoring() {
 
       setRawGnss(nextGnss);
       setRawEvents(nextEvents);
+      setEventRange(next.source === SOURCE_ACTUAL ? nextWindow : null);
       setApplied(next);
       setLastAppliedAt(new Date());
     } catch (e) {
@@ -505,43 +453,6 @@ export default function SensorMonitoring() {
     setError("");
   }
 
-  async function loadWaveform() {
-    if (!eventFile) return;
-    setWaveBusy(true);
-    setError("");
-    try {
-      if (applied.source === SOURCE_ACTUAL) {
-        const r = await authFetch(
-          `/api/v1/sensors/accel/waveform?file_name=${encodeURIComponent(eventFile)}&device_id=${encodeURIComponent(applied.deviceId)}&max_points=2500`,
-        );
-        const b = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(b.detail || `Waveform HTTP ${r.status}`);
-        setWave(b.rows || []);
-        setWaveMeta(b);
-      } else if (applied.source === SOURCE_REFERENCE) {
-        const rows = ITB_REFERENCE_WAVEFORMS[eventFile] || [];
-        setWave(rows);
-        setWaveMeta({
-          total_samples: rows.length,
-          returned_samples: rows.length,
-          downsampling: { method: "none", stride: 1 },
-        });
-      } else {
-        const rows = syntheticWaveform();
-        setWave(rows);
-        setWaveMeta({
-          total_samples: rows.length,
-          returned_samples: rows.length,
-          downsampling: { method: "none", stride: 1 },
-        });
-      }
-    } catch (e) {
-      setError(e.message || "Failed to load waveform.");
-    } finally {
-      setWaveBusy(false);
-    }
-  }
-
   const sourceLabel = {
     [SOURCE_ACTUAL]: "Actual persisted",
     [SOURCE_REFERENCE]: "ITB reference sample",
@@ -555,22 +466,14 @@ export default function SensorMonitoring() {
   }[applied.source];
 
   const latestTime = latest?.timestamp_utc
-    ? new Date(latest.timestamp_utc).toLocaleString()
+    ? formatWib(timeMs(latest.timestamp_utc))
     : "—";
 
   const timeRange = continuity.firstTimestamp && continuity.lastTimestamp
-    ? `${new Date(continuity.firstTimestamp).toLocaleString()} → ${new Date(continuity.lastTimestamp).toLocaleString()}`
+    ? `${formatWib(timeMs(continuity.firstTimestamp))} → ${formatWib(timeMs(continuity.lastTimestamp))}`
     : "—";
 
-  const eventReceived = event?.source_received_at
-    ? new Date(event.source_received_at).toLocaleString()
-    : applied.source === SOURCE_REFERENCE
-      ? "reference sample"
-      : applied.source === SOURCE_SYNTHETIC
-        ? "browser-generated"
-        : "—";
-
-  const sourceFile = latest?.source_file || event?.source_file || "unavailable";
+  const sourceFile = latest?.source_file || "unavailable";
 
   return (
     <div className="l2 pgdoc2-page sensor-page sensor-v2">
@@ -579,7 +482,7 @@ export default function SensorMonitoring() {
         <div>
           <h1>Sensor Monitoring</h1>
           <div className="sub">
-            Persisted GNSS analytics + event-based blast acceleration. Missing data remains missing.
+            GNSS and vibration measurements
           </div>
         </div>
         <div className="sensor-v2-head-meta">
@@ -587,14 +490,6 @@ export default function SensorMonitoring() {
           <strong>{applied.siteId || "No site"} · {applied.deviceId || "No device"}</strong>
         </div>
       </div>
-
-      <section className="panel sensor-v2-source" style={{ padding: "12px 16px", minHeight: 0, marginBottom: 12 }}>
-        <div>
-          <span className="sensor-v2-eyebrow">DATA SOURCE</span>
-          <h2>Actual persisted measurements</h2>
-          <small>Verified GNSS RAWX / persisted acceleration · experimental, not operational displacement</small>
-        </div>
-      </section>
 
       <section className="panel sensor-v2-filter">
         <div className="sensor-v2-filter-head">
@@ -681,36 +576,14 @@ export default function SensorMonitoring() {
           </label>
           )}
 
-          {/* B12_FINAL_FILTER_CLEANUP */}
-          {(validationOptions.length > 0 || draft.validation !== "all") && (
-          <label>
-            <span>Validation</span>
-            <select value={draft.validation} onChange={(e) => setDraftField("validation", e.target.value)}>
-              <option value="all">All validation states</option>
-              {validationOptions.map((v) => <option key={v}>{v}</option>)}
-            </select>
-          </label>
-          )}
-
-          {/* B12_FINAL_FILTER_CLEANUP */}
-          {(qualityOptions.length > 0 || draft.quality !== "all") && (
-          <label>
-            <span>Quality</span>
-            <select value={draft.quality} onChange={(e) => setDraftField("quality", e.target.value)}>
-              <option value="all">All quality states</option>
-              {qualityOptions.map((v) => <option key={v}>{v}</option>)}
-            </select>
-          </label>
-          )}
-
           {draft.range === "custom" && (
             <>
               <label>
-                <span>From</span>
+                <span>From (WIB)</span>
                 <input type="datetime-local" value={draft.from} onChange={(e) => setDraftField("from", e.target.value)} />
               </label>
               <label>
-                <span>To</span>
+                <span>To (WIB)</span>
                 <input type="datetime-local" value={draft.to} onChange={(e) => setDraftField("to", e.target.value)} />
               </label>
             </>
@@ -732,7 +605,13 @@ export default function SensorMonitoring() {
 
       {error && <div className="admin-error sensor-error">{error}</div>}
 
-      {gnss.length > 0 && <div className="sensor-v2-kpis">
+      {applied.dataType !== "gnss" && lastAppliedAt && !busy && (
+        <AnalysisEventExplorer key={lastAppliedAt.getTime()} events={events} catalogCount={rawEvents.length} scope={applied}
+          range={eventRange} authFetch={authFetch} referenceWaveforms={ITB_REFERENCE_WAVEFORMS}
+          syntheticWaveform={syntheticWaveform} />
+      )}
+
+      {SHOW_INTERNAL_QA && gnss.length > 0 && <div className="sensor-v2-kpis">
         <div>
           <span>GNSS rows</span>
           <strong>{continuity.totalRows.toLocaleString()}</strong>
@@ -765,7 +644,7 @@ export default function SensorMonitoring() {
         </div>
       </div>}
 
-      {applied.source === SOURCE_ACTUAL && gnss.length > 0 && gnssWindow && (
+      {SHOW_INTERNAL_QA && applied.source === SOURCE_ACTUAL && gnss.length > 0 && gnssWindow && (
         <section className="panel sensor-v2-gnss-transport">
           <div className="sensor-v2-section-head">
             <div>
@@ -800,7 +679,7 @@ export default function SensorMonitoring() {
         </section>
       )}
 
-      {applied.source === SOURCE_ACTUAL && applied.dataType !== "accel" && Array.isArray(rawxSummary?.devices) && rawxSummary.devices.length > 0 && (() => {
+      {SHOW_INTERNAL_QA && applied.source === SOURCE_ACTUAL && applied.dataType !== "accel" && Array.isArray(rawxSummary?.devices) && rawxSummary.devices.length > 0 && (() => {
         // The availability v3 API returns points (not files/buckets). A bucket only
         // represents actual observation coverage when its count is positive.
         const rows = Array.isArray(rawxSummary.points) ? rawxSummary.points : [];
@@ -881,7 +760,7 @@ export default function SensorMonitoring() {
         );
       })()}
 
-      {gnss.length > 0 && <section className="panel sensor-v2-quality">
+      {SHOW_INTERNAL_QA && gnss.length > 0 && <section className="panel sensor-v2-quality">
         <div className="sensor-v2-section-head">
           <div>
             <span className="sensor-v2-eyebrow">GNSS quality</span>
@@ -905,15 +784,15 @@ export default function SensorMonitoring() {
           </div>
           <div>
             <span>Applied at</span>
-            <strong>{lastAppliedAt ? lastAppliedAt.toLocaleString() : "—"}</strong>
+            <strong>{lastAppliedAt ? formatWib(lastAppliedAt.getTime()) : "—"}</strong>
           </div>
         </div>
       </section>}
 
-      {applied.source === SOURCE_ACTUAL && applied.dataType !== "accel" && rawxSummary?.requested_window && (
-        <GnssSynchronizationQA siteId={applied.siteId} window={rawxSummary.requested_window} deviceId={applied.deviceId} />
+      {SHOW_INTERNAL_QA && applied.source === SOURCE_ACTUAL && applied.dataType !== "accel" && lastAppliedAt && !busy && (
+        <GnssSynchronizationQA siteId={applied.siteId} window={eventRange} deviceId={applied.deviceId} appliedAt={lastAppliedAt.getTime()} />
       )}
-      {applied.source === SOURCE_ACTUAL && applied.dataType !== "accel" && rawxSummary?.requested_window && (
+      {SHOW_INTERNAL_QA && applied.source === SOURCE_ACTUAL && applied.dataType !== "accel" && rawxSummary?.requested_window && (
         <SatelliteQualityQA siteId={applied.siteId} deviceId={applied.deviceId} window={rawxSummary.requested_window} />
       )}
       {applied.dataType !== "accel" && gnss.length > 0 && (
@@ -937,6 +816,7 @@ export default function SensorMonitoring() {
                 <PanelChart
                   height={320}
                   axisFontSize={11}
+                  clockTooltipWib
                   left={{ name: "latitude" }}
                   right={{ name: "longitude" }}
                   series={[
@@ -973,6 +853,7 @@ export default function SensorMonitoring() {
                 <PanelChart
                   height={320}
                   axisFontSize={11}
+                  clockTooltipWib
                   left={{ name: "m altitude" }}
                   right={{ name: "m h_acc", min: 0 }}
                   series={[
@@ -991,196 +872,9 @@ export default function SensorMonitoring() {
         </div>
       )}
 
-      {applied.dataType !== "gnss" && (events.length > 0 || wave.length > 0) && (
-        <section className="panel sensor-event-panel sensor-v2-event">
-          <div className="sensor-event-controls">
-            <div>
-              <span className="sensor-v2-eyebrow">Event explorer</span>
-              <h2>Blast / acceleration waveform</h2>
-              <span>Event-based data. Accelerometer is not presented as a continuous live stream.</span>
-            </div>
 
-            <label>
-              <span>Event / source file</span>
-              <select value={eventFile} onChange={(e) => setEventFile(e.target.value)}>
-                <option value="">— select event —</option>
-                {events.map((e) => (
-                  <option key={String(e.event_id)} value={e.source_file} disabled={applied.source === SOURCE_ACTUAL && !e.raw_available}>
-                    {e.source_file}{applied.source === SOURCE_ACTUAL ? (e.raw_available ? ` · RAW ${e.actual_raw_samples} samples` : " · RAW unavailable") : ""}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
 
-          <div className="sensor-v2-wave-actions">
-            <button
-              className="admin-btn admin-btn-primary"
-              onClick={loadWaveform}
-              disabled={!eventFile || waveBusy || (applied.source === SOURCE_ACTUAL && !event?.raw_available)}
-            >
-              {waveBusy ? "Loading waveform…" : "Load waveform"}
-            </button>
-            <span>Changing Event does not trigger a request. Load Waveform is explicit.</span>
-          </div>
-
-          {event && (
-            <>
-              <div className="sensor-event-meta-grid">
-                <div><span>Event ID</span><strong>{event.event_id ?? "—"}</strong></div>
-                <div><span>Device</span><strong>{event.device_id || applied.deviceId || "—"}</strong></div>
-                <div><span>Observed rate</span><strong>{event.observed_sample_rate_hz == null ? "—" : `${event.observed_sample_rate_hz} Hz`}</strong></div>
-                <div><span>Declared samples</span><strong>{event.sample_count ?? "—"}</strong></div>
-                {applied.source === SOURCE_ACTUAL && <div><span>Persisted RAW</span><strong>{event.actual_raw_samples ?? 0} · {event.raw_available ? "available" : "unavailable"}</strong></div>}
-                <div><span>Duration</span><strong>{event.duration_ms == null ? "—" : `${event.duration_ms} ms`}</strong></div>
-                <div><span>Median gap</span><strong>{event.median_gap_ms == null ? "—" : `${event.median_gap_ms} ms`}</strong></div>
-                <div><span>Max gap</span><strong>{event.max_gap_ms == null ? "—" : `${event.max_gap_ms} ms`}</strong></div>
-                <div><span>Quality gate</span><strong>{event.quality_gate_status ?? "—"}</strong></div>
-                <div><span>Validation</span><strong>{event.validation_status ?? "—"}</strong></div>
-                <div><span>Received at</span><strong>{eventReceived}</strong></div>
-                <div className="sensor-event-wide"><span>Source file</span><strong>{event.source_file || "—"}</strong></div>
-              </div>
-
-              <div className="sensor-v2-wave-kpis">
-                <div>
-                  <span>ADXL355 server PPA</span>
-                  <strong>{event.adxl355_ppa_g == null ? "—" : `${fmt(event.adxl355_ppa_g, 4)} g`}</strong>
-                  <small>server-derived only; no synthetic fabrication</small>
-                </div>
-                <div>
-                  <span>ADXL355 raw peak |a|</span>
-                  <strong>{fmtMaybe(adxlStats.peak, " m/s²", 3)}</strong>
-                  <small>derived from loaded waveform, includes gravity</small>
-                </div>
-                <div>
-                  <span>ADXL355 RMS |a|</span>
-                  <strong>{fmtMaybe(adxlStats.rms, " m/s²", 3)}</strong>
-                  <small>raw vector magnitude RMS</small>
-                </div>
-                <div>
-                  <span>MPU9250 server PPA</span>
-                  <strong>{event.mpu9250_ppa_g == null ? "—" : `${fmt(event.mpu9250_ppa_g, 4)} g`}</strong>
-                  <small>acceleration only</small>
-                </div>
-                <div>
-                  <span>MPU9250 raw peak |a|</span>
-                  <strong>{fmtMaybe(mpuStats.peak, " m/s²", 3)}</strong>
-                  <small>derived from loaded waveform, includes gravity</small>
-                </div>
-                <div>
-                  <span>MPU9250 RMS |a|</span>
-                  <strong>{fmtMaybe(mpuStats.rms, " m/s²", 3)}</strong>
-                  <small>raw vector magnitude RMS</small>
-                </div>
-              </div>
-            </>
-          )}
-
-          {waveMeta && (
-            <div className="sensor-transport-note">
-              <strong>Waveform transport</strong>
-              <span>
-                {waveMeta.returned_samples}/{waveMeta.total_samples} samples ·
-                {" "}{waveMeta.downsampling?.method || "—"} ·
-                stride {waveMeta.downsampling?.stride ?? "—"} · interpolation none
-              </span>
-              <small>Raw persisted/reference samples remain authoritative for technical metrics.</small>
-            </div>
-          )}
-
-          <div className="sensor-grid sensor-wave-grid">
-            <div className="sensor-wave-card">
-              <h3>ADXL355 acceleration XYZ</h3>
-              <div className="sensor-chart-legend">
-                <span><i style={{ background: pal.line.ppa || pal.lineDefault }} />X</span>
-                <span><i className="is-dashed" style={{ borderColor: pal.line.tilt_x || pal.lineDefault }} />Y</span>
-                <span><i className="is-dotted" style={{ borderColor: pal.line.displacement || pal.lineDefault }} />Z</span>
-                <em>m/s²</em>
-              </div>
-              {wave.length ? (
-                <PanelChart
-                  height={330}
-                  axisFontSize={11}
-                  left={{ name: "m/s²" }}
-                  series={[
-                    { name: "ADXL355 X", data: pts(wave, "adxl355_x_mps2"), color: pal.line.ppa || pal.lineDefault, width: 1.5 },
-                    { name: "ADXL355 Y", data: pts(wave, "adxl355_y_mps2"), color: pal.line.tilt_x || pal.lineDefault, width: 1.3, dash: "dashed" },
-                    { name: "ADXL355 Z", data: pts(wave, "adxl355_z_mps2"), color: pal.line.displacement || pal.lineDefault, width: 1.3, dash: "dotted" },
-                  ]}
-                />
-              ) : (
-                <div className="sensor-empty">
-                  <strong>No waveform loaded.</strong>
-                  <span>Select an event and click Load waveform.</span>
-                </div>
-              )}
-            </div>
-
-            <div className="sensor-wave-card">
-              <h3>MPU9250 acceleration XYZ</h3>
-              <div className="sensor-chart-legend">
-                <span><i style={{ background: pal.line.ppa_mpu9250 || pal.lineDefault }} />X</span>
-                <span><i className="is-dashed" style={{ borderColor: pal.line.tilt_y || pal.lineDefault }} />Y</span>
-                <span><i className="is-dotted" style={{ borderColor: pal.line.disp_u || pal.lineDefault }} />Z</span>
-                <em>m/s²</em>
-              </div>
-              {wave.length ? (
-                <PanelChart
-                  height={330}
-                  axisFontSize={11}
-                  left={{ name: "m/s²" }}
-                  series={[
-                    { name: "MPU9250 X", data: pts(wave, "mpu9250_x_mps2"), color: pal.line.ppa_mpu9250 || pal.lineDefault, width: 1.5 },
-                    { name: "MPU9250 Y", data: pts(wave, "mpu9250_y_mps2"), color: pal.line.tilt_y || pal.lineDefault, width: 1.3, dash: "dashed" },
-                    { name: "MPU9250 Z", data: pts(wave, "mpu9250_z_mps2"), color: pal.line.disp_u || pal.lineDefault, width: 1.3, dash: "dotted" },
-                  ]}
-                />
-              ) : (
-                <div className="sensor-empty">
-                  <strong>No waveform loaded.</strong>
-                  <span>Event changes remain draft until explicit load.</span>
-                </div>
-              )}
-            </div>
-          </div>
-          <p className="sensor-transport-note">
-            Estimated velocity: EXPERIMENTAL / UNVALIDATED — relative to first-sample zero velocity.
-            Initial 10% of samples assumed stationary for baseline/gravity offset correction.
-            Orientation changes, drift and filter calibration are NOT corrected. Not slope movement velocity, PPV or operational data.
-          </p>
-          <div className="sensor-grid sensor-wave-grid">
-            {[
-              { title: "ADXL355 estimated velocity XYZ", value: adxlVelocity },
-              { title: "MPU9250 estimated velocity XYZ", value: mpuVelocity },
-            ].map(({ title, value }) => (
-              <div className="sensor-wave-card" key={title}>
-                <h3>{title} — EXPERIMENTAL / UNVALIDATED</h3>
-                {value.rows.length > 0 && (
-                  <p className="sensor-transport-note">
-                    {new Intl.DateTimeFormat("id-ID", { timeZone: "Asia/Jakarta", day: "2-digit", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }).format(new Date(value.rows.find(r => r.vx_mm_s != null).timestamp_utc))} WIB
-                    {" · "}{value.rows.filter(r => r.vx_mm_s != null).length} samples
-                    {" · "}{value.valid_segments ?? 1} valid segment(s)
-                    {" · "}{value.gaps ?? 0} gap(s)
-                    {" · "}X-axis: elapsed time
-                  </p>
-                )}
-                {value.rows.length ? (
-                  <PanelChart height={330} axisFontSize={11} xTimeMode="elapsed" left={{ name: "mm/s" }}
-                    series={[
-                      { name: "Vx", data: pts(value.rows, "vx_mm_s"), color: pal.line.ppa || pal.lineDefault, width: 1.5 },
-                      { name: "Vy", data: pts(value.rows, "vy_mm_s"), color: pal.line.tilt_x || pal.lineDefault, width: 1.3, dash: "dashed" },
-                      { name: "Vz", data: pts(value.rows, "vz_mm_s"), color: pal.line.displacement || pal.lineDefault, width: 1.3, dash: "dotted" },
-                    ]} />
-                ) : (
-                  <div className="sensor-empty"><strong>Velocity unavailable</strong><span>{value.reason}</span></div>
-                )}
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      <details className="panel sensor-v2-provenance" style={{padding: "12px 18px", marginTop: 12}}>
+      {SHOW_INTERNAL_QA && <details className="panel sensor-v2-provenance" style={{padding: "12px 18px", marginTop: 12}}>
         <summary style={{cursor: "pointer", fontWeight: 600}}>Data provenance & interpretation</summary>
         <div style={{marginTop: 12}}>
         <div className="sensor-v2-section-head">
@@ -1218,9 +912,9 @@ export default function SensorMonitoring() {
           </p>
         )}
         </div>
-      </details>
+      </details>}
 
-      <details className="panel sensor-guard">
+      {SHOW_INTERNAL_QA && <details className="panel sensor-guard">
         <summary>Data limitations & interpretation</summary>
         <p>
           GNSS direct position is positioning telemetry and does not automatically become production-valid displacement.
@@ -1228,7 +922,7 @@ export default function SensorMonitoring() {
           LoRa blast acceleration is event/manual-upload data rather than a continuous live 1000 Hz stream.
           Missing data is not fabricated or silently interpolated.
         </p>
-      </details>
+      </details>}
     </div>
   );
 }

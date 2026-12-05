@@ -1,3 +1,5 @@
+// MAGRIS_OVERVIEW_PPK_ROVERS_V1
+// MAGRIS_OVERVIEW_CLEANUP_V1
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useStore } from "../store";
@@ -68,7 +70,7 @@ function Spark({ data, c, area }) {
 
 // B12_PPK_CROSSPAGE_AUTO: isolated QA outcomes, never operational displacement.
 function summarizeExperimentalPpkQa(payload) {
-  if (payload?.scope !== "EXPERIMENTAL_ENGINE_QA_ONLY" || payload?.reference_type !== "PROVISIONAL_SPP" || payload?.validation_status !== "unvalidated" || !Array.isArray(payload.rows)) {
+  if (payload?.scope !== "EXPERIMENTAL_ENGINE_QA_ONLY" || payload?.reference_type !== "PROVISIONAL_SPP" || payload?.validation_status !== "unvalidated" || payload?.operational_displacement_approved !== false || payload?.applied_filters?.order !== "newest" || !Array.isArray(payload.rows)) {
     throw new Error("Unexpected experimental QA contract");
   }
   const counts = { FIX: 0, FLOAT: 0, SINGLE: 0, OTHER: 0 };
@@ -79,7 +81,32 @@ function summarizeExperimentalPpkQa(payload) {
     else if (q === 5) counts.SINGLE += 1;
     else counts.OTHER += 1;
   }
-  return { total: payload.rows.length, counts, limited: payload.rows.length >= 2000 };
+  return { total: payload.rows.length, counts, limited: payload.pagination?.has_more === true };
+}
+
+// Read-only, site-scoped QA results. Keep each rover independent.
+async function loadOverviewPpkRovers(authFetch, signal, siteId) {
+  const listResponse = await authFetch(`/api/v1/ppk/qa/rovers?${new URLSearchParams({site_id:siteId})}`, {signal});
+  if (!listResponse.ok) throw new Error(`PPK rover list HTTP ${listResponse.status}`);
+  const listing = await listResponse.json();
+  if (listing?.availability_status !== "available" || !Array.isArray(listing.rovers) || listing.rovers.some(id => typeof id !== "string" || !id.trim())) throw new Error("Unexpected PPK rover list");
+  const entries = [];
+  // Sequential reads avoid a burst of parallel requests when more rovers are added.
+  for (const id of [...new Set(listing.rovers)]) {
+    if (signal.aborted) break;
+    try {
+      const params = new URLSearchParams({site_id:siteId,rover_device_id:id,limit:"2000",order:"newest",time_range:"all"});
+      const response = await authFetch(`/api/v1/ppk/qa/solutions?${params}`, {signal});
+      if (!response.ok) throw new Error(`PPK QA HTTP ${response.status}`);
+      const data = await response.json();
+      if (data?.availability_status !== "available" || data?.schema_version !== "ppk.qa.solution.v1" || data?.operational_displacement_approved !== false || data?.applied_filters?.site_id !== siteId || data?.applied_filters?.rover_device_id !== id || data?.applied_filters?.order !== "newest" || data?.applied_filters?.limit !== 2000 || data?.applied_filters?.time_range !== "all" || !Array.isArray(data.rows) || data.rows.length > 2000 || data.rows.some(row => row.site_id !== siteId || row.rover_device_id !== id)) throw new Error("Unexpected PPK QA response scope");
+      entries.push({id,state:"ok",result:summarizeExperimentalPpkQa(data)});
+    } catch (err) {
+      if (signal.aborted) break;
+      entries.push({id,state:"error",result:null});
+    }
+  }
+  return entries;
 }
 
 export default function Overview() {
@@ -107,50 +134,17 @@ export default function Overview() {
   }, [authFetch]);
 
 
-  // B12_PPK_CROSSPAGE_AUTO: single QA read, no periodic PPK solver or upload.
-  const [ppkQaSummary, setPpkQaSummary] = useState({ state: "loading", result: null });
-  useEffect(() => {
-    let alive = true;
-    const params = new URLSearchParams({site_id: "ITB-STAGING-01", rover_device_id: "ROVER-B1-02", limit: "2000"});
-    authFetch(`/api/v1/ppk/qa/solutions?${params}`)
-      .then(async (response) => {
-        if (!response.ok) throw new Error(`PPK QA HTTP ${response.status}`);
-        return summarizeExperimentalPpkQa(await response.json());
-      })
-      .then((result) => { if (alive) setPpkQaSummary({state: "ok", result}); })
-      .catch(() => { if (alive) setPpkQaSummary({state: "error", result: null}); });
-    return () => { alive = false; };
-  }, [authFetch]);
-
-  const [ppkQa, setPpkQa] = useState({ loading: true, error: false, rows: [] });
+  // One read per rover on mount; no solver, upload, or new polling.
+  const [ppkQaSummary, setPpkQaSummary] = useState({state:"loading", entries:[]});
   useEffect(() => {
     let alive = true;
     const controller = new AbortController();
-    async function loadPpkQa() {
-      try {
-        const url = "/api/v1/ppk/qa/solutions?site_id=ITB-STAGING-01&rover_device_id=ROVER-B1-02&limit=500";
-        const response = await authFetch(url, { signal: controller.signal });
-        if (!response.ok) throw new Error(`PPK QA HTTP ${response.status}`);
-        const data = await response.json();
-        if (data?.schema_version !== "ppk.qa.solution.v1" || data?.reference_type !== "PROVISIONAL_SPP" || data?.validation_status !== "unvalidated" || data?.operational_displacement_approved !== false || !Array.isArray(data?.rows)) {
-          throw new Error("Unexpected PPK QA schema or validation flags");
-        }
-        if (alive) setPpkQa({ loading: false, error: false, rows: data.rows });
-      } catch (err) {
-        if (alive && !controller.signal.aborted) setPpkQa({ loading: false, error: true, rows: [] });
-      }
-    }
-    loadPpkQa();
+    setPpkQaSummary({state:"loading",entries:[]});
+    loadOverviewPpkRovers(authFetch, controller.signal, "ITB-STAGING-01")
+      .then(entries => { if (alive && !controller.signal.aborted) setPpkQaSummary({state:"ok",entries}); })
+      .catch(() => { if (alive && !controller.signal.aborted) setPpkQaSummary({state:"error",entries:[]}); });
     return () => { alive = false; controller.abort(); };
   }, [authFetch]);
-  const ppkCounts = ppkQa.rows.reduce((a, r) => {
-    const q = Number(r.rtklib_quality);
-    if (q === 1) a.fix++;
-    else if (q === 2) a.float++;
-    else if (q === 5) a.single++;
-    return a;
-  }, { fix: 0, float: 0, single: 0 });
-
 
   useEffect(() => {
     let alive = true;
@@ -254,7 +248,6 @@ export default function Overview() {
 
       {/* LEFT — editorial headline + active-alarm cards, floating over the map */}
       <div className="ov-left">
-        <div className="ov-validation" role="status"><strong>RESEARCH · UNVALIDATED</strong> — Operational alarms and response instructions remain disabled until field, PPK, and baseline validation are approved.</div>
         <div className="ov-eyebrow">ALL SLOPES <span>({slopes.length})</span></div>
         <button className="ov-title" onClick={() => setWarnOpen((o) => !o)} aria-expanded={warnOpen}>
           Operational alerts <span className="ov-count">({warnings})</span>
@@ -317,20 +310,22 @@ export default function Overview() {
           </div>
         )}
         <div className="wcard ppk-overview-card">
-          <div className="wcard-h"><h3>PPK engine QA · ROVER-B1-02</h3><span className="wgic" title="Experimental / unvalidated">ⓘ</span></div>
+          <div className="wcard-h"><h3>PPK Engine</h3><span className="wgic" title="Research &amp; QA only. Counts are per rover, up to 2,000 latest solutions; not operational displacement or alarms.">ⓘ</span></div>
           <div className="wcard-b">
-            {ppkQaSummary.state === "loading" && <div className="ppk-overview-copy">Loading stored QA results…</div>}
-            {ppkQaSummary.state === "error" && <div className="ppk-overview-copy">PPK QA results are unavailable. Operational data is unaffected.</div>}
-            {ppkQaSummary.state === "ok" && ppkQaSummary.result?.total === 0 && <div className="ppk-overview-copy">No experimental solutions are available for this rover.</div>}
-            {ppkQaSummary.state === "ok" && ppkQaSummary.result?.total > 0 && (
-              <>
-                <div style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:8,marginBottom:8}}>
-                  {(["FIX","FLOAT","SINGLE"]).map((label) => <div key={label} style={{border:"1px solid var(--border, #dbe3eb)",borderRadius:6,padding:"7px 5px",textAlign:"center"}}><small>{label}</small><div style={{fontWeight:750,fontSize:18}}>{ppkQaSummary.result.counts[label]}</div></div>)}
-                </div>
-                <div className="ppk-overview-copy">{ppkQaSummary.result.total} QA solutions · PROVISIONAL_SPP · unvalidated{ppkQaSummary.result.limited ? " · limited to 2,000 rows" : ""}. Not operational displacement or alarms.</div>
-              </>
-            )}
-            <button className="ppk-overview-link" onClick={() => nav("/ppk")}>PPK QA details →</button>
+            {ppkQaSummary.state === "loading" && <div className="ppk-overview-copy">Loading results…</div>}
+            {ppkQaSummary.state === "error" && <div className="ppk-overview-copy">Unavailable</div>}
+            {ppkQaSummary.state === "ok" && ppkQaSummary.entries.length === 0 && <div className="ppk-overview-copy">No PPK data</div>}
+            {ppkQaSummary.state === "ok" && ppkQaSummary.entries.map(entry => (
+              <div key={entry.id} style={{marginBottom:12}}>
+                <div style={{fontWeight:650,marginBottom:6}}>{entry.id}</div>
+                {entry.state === "error" ? <div className="ppk-overview-copy">Unavailable</div> : entry.result.total === 0 ? <div className="ppk-overview-copy">No data</div> : (
+                  <div style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:8}}>
+                    {(["FIX","FLOAT","SINGLE"]).map(label => <div key={label} style={{border:"1px solid var(--border, #dbe3eb)",borderRadius:6,padding:"7px 5px",textAlign:"center"}}><small>{label}</small><div style={{fontWeight:750,fontSize:18}}>{entry.result.counts[label]}</div></div>)}
+                  </div>
+                )}
+              </div>
+            ))}
+            <button className="ppk-overview-link" onClick={() => nav("/ppk")}>Details →</button>
           </div>
         </div>
         <div className="wcard">

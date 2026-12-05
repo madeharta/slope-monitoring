@@ -1,0 +1,12 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { WEATHER_FIXTURE, WEATHER_MOCK_ROWS, filterWeatherRows, weatherWib } from '../src/pages/weatherMockData.js';
+test('fixture is prominently identified as mock',()=>assert.equal(WEATHER_FIXTURE.source,'mock'));
+test('fixture IDs and UTC timestamps are unique',()=>{assert.equal(new Set(WEATHER_MOCK_ROWS.map(r=>r.id)).size,WEATHER_MOCK_ROWS.length);assert.equal(new Set(WEATHER_MOCK_ROWS.map(r=>r.timestamp_utc)).size,WEATHER_MOCK_ROWS.length)});
+test('range filter excludes outside window',()=>{const subset=filterWeatherRows(WEATHER_MOCK_ROWS,'2026-10-18T00:00:00Z','2026-10-18T01:00:00Z');assert.equal(subset.length,2)});
+test('invalid date bounds fail closed',()=>assert.deepEqual(filterWeatherRows(WEATHER_MOCK_ROWS,'bad','2026-10-18T01:00:00Z'),[]));
+test('timezone conversion uses WIB',()=>assert.match(weatherWib('2026-10-18T00:00:00Z'),/07.00/));
+import { weatherDerived, weatherRainTotal, weatherWindRose } from '../src/pages/weatherMockData.js';
+test('derived mock indicators are finite but not sensor measurements', () => { const d = weatherDerived(WEATHER_MOCK_ROWS[0]); assert.ok(Number.isFinite(d.dew_point_c)); assert.ok(Number.isFinite(d.wet_bulb_c)); });
+test('rain cumulative totals cannot go negative', () => assert.equal(weatherRainTotal([{rain_mm:0.2},{rain_mm:-4},{rain_mm:0.4}]),0.6));
+test('wind rose categorizes cardinal directions and preserves valid total', () => { const values = weatherWindRose([{ wind_direction_deg: 0, wind_kmh: 2 }, { wind_direction_deg: 360, wind_kmh: 2 }, { wind_direction_deg: 90, wind_kmh: 1 }]); assert.equal(values[0],2); assert.equal(values[2],1); assert.equal(values.reduce((a,b)=>a+b,0),3); });

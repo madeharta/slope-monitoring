@@ -2,6 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { roleSatisfies, useAuth } from "../context/AuthContext.jsx";
 
+import UploadBulkDownload from "./UploadBulkDownload.jsx";
+import "./uploadBulkDownload.css";
+
 const PAGE_SIZE = 50;
 
 const formatBytes = (value) => {
@@ -88,13 +91,14 @@ export default function Uploads() {
   const start = total ? offset + 1 : 0;
 
   return (
-    <div className="l2 pgdoc2-page">
-      <div className="l2head">
+    <div className="l2 pgdoc2-page uploads-page">
+      <div className="l2head uploads-heading">
         <button className="pgdoc-back" onClick={() => navigate("/")}>← Back</button>
         <div>
           <h1 style={{ fontSize: 18, fontWeight: 650 }}>Upload History</h1>
-          <div className="sub">QA files accepted by the server · Original CSV files are available only for uploads after raw retention was enabled</div>
+          <div className="sub">View and download uploaded sensor data.</div>
         </div>
+        {canDownloadOriginal && <div className="uploads-heading-action"><UploadBulkDownload authFetch={authFetch} /></div>}
       </div>
 
       <div className="panel uploads-panel">

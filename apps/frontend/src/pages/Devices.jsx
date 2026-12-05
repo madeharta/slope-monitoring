@@ -158,10 +158,14 @@ export default function Devices() {
   const { authFetch, auth } = useAuth();
   const navigate = useNavigate();
   const [devices, setDevices] = useState(null);
+  const [devicePage, setDevicePage] = useState(1);
+  const devicePageSize = 10;
+  const devicePageCount = Math.max(1, Math.ceil((devices?.length ?? 0) / devicePageSize));
+  const visibleDevicePage = Math.min(devicePage, devicePageCount);
+  const pageDevices = (devices || []).slice((visibleDevicePage - 1) * devicePageSize, visibleDevicePage * devicePageSize);
+  useEffect(() => { setDevicePage(p => Math.min(p, devicePageCount)); }, [devicePageCount]);
+
   const [error, setError] = useState(null);
-  const [siteFilter, setSiteFilter] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
-  const [search, setSearch] = useState("");
   const [editing, setEditing] = useState(null);
   const [editDraft, setEditDraft] = useState({ device_type: "", site_id: "", label: "" });
   const [newDevice, setNewDevice] = useState({ device_id: "", device_type: "", site_id: "", label: "" });
@@ -181,17 +185,6 @@ export default function Devices() {
   useEffect(() => { reload(); }, [authFetch]);
 
   const sites = useMemo(() => [...new Set((devices || []).map((d) => d.site_id))], [devices]);
-
-  const filtered = useMemo(() => {
-    if (!devices) return null;
-    return devices.filter((d) => {
-      if (siteFilter && d.site_id !== siteFilter) return false;
-      if (statusFilter === "online" && !d.online) return false;
-      if (statusFilter === "offline" && d.online) return false;
-      if (search && !d.device_id.toLowerCase().includes(search.toLowerCase()) && !(d.label || "").toLowerCase().includes(search.toLowerCase())) return false;
-      return true;
-    });
-  }, [devices, siteFilter, statusFilter, search]);
 
   async function createDevice() {
     setBusy("__new__");
@@ -289,25 +282,9 @@ export default function Devices() {
         {isAdmin && <button className="admin-btn admin-btn-primary" style={{ marginLeft: "auto" }} onClick={() => setShowCreate((v) => !v)}>+ New Device</button>}
       </div>
 
-      <div className="device-overview-filters">
-        <div className="table-filters">
-          <input placeholder="Search device ID…" value={search} onChange={(e) => setSearch(e.target.value)} />
-          <select value={siteFilter} onChange={(e) => setSiteFilter(e.target.value)}>
-            <option value="">All sites</option>
-            {sites.map((s) => <option key={s} value={s}>{s}</option>)}
-          </select>
-          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-            <option value="all">All statuses</option>
-            <option value="online">Online only</option>
-            <option value="offline">Offline only</option>
-          </select>
-          <span className="table-total">{filtered ? filtered.length : 0} / {devices ? devices.length : 0} device</span>
-        </div>
-      </div>
-
-      <section className="device-overview" aria-label="Battery overview by device">
+      <section className="device-overview" aria-label="Battery overview by device" style={{ flexShrink: 0 }}>
         <div className="device-overview-heading"><div><h2>Battery Overview</h2><p>One card per registered device · Timezone: WIB (Asia/Jakarta)</p></div>
-          <span>{filtered?.length ?? 0} devices</span></div>
+          <span>{devices?.length ?? 0} devices</span></div>
         <div className="weather-controls" role="group" aria-label="Battery overview observation range">
           <label>From (WIB)<input type="date" value={from} onChange={e => setFrom(e.target.value)} /></label>
           <label>From time (WIB)<input type="time" value={fromHour} onChange={e => setFromHour(e.target.value)} /></label>
@@ -315,13 +292,13 @@ export default function Devices() {
           <label>To time (WIB)<input type="time" value={toHour} onChange={e => setToHour(e.target.value)} /></label>
         </div>
         <div className="device-overview-grid">
-          {(filtered || []).map(d => <DeviceOverviewCard key={d.device_id} device={d} authFetch={authFetch}
+          {(devices || []).map(d => <DeviceOverviewCard key={d.device_id} device={d} authFetch={authFetch}
             from={from} to={to} fromHour={fromHour} toHour={toHour} onExplore={setSelectedDeviceId} />)}
         </div>
-        {filtered && !filtered.length && <p className="device-overview-no-data">No devices match the filters.</p>}
+        {devices && !devices.length && <p className="device-overview-no-data">No registered devices.</p>}
       </section>
 
-      <div className="panel" style={{ maxWidth: 1000, margin: "0 auto", padding: 20 }}>
+      <div className="panel" style={{ alignSelf: "stretch", flex: "0 0 auto", minWidth: 0, maxWidth: "none", height: "auto", maxHeight: "none", margin: "0 16px", padding: 20, overflowX: "auto" }}>
         {isAdmin && showCreate && (
           <div className="admin-warn" style={{ marginBottom: 16, background: "var(--panel-2)", color: "var(--ink-2)", borderColor: "var(--line)" }}>
             <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
@@ -342,8 +319,9 @@ export default function Devices() {
 
         {error && <div className="admin-error" style={{ marginBottom: 12, whiteSpace: "pre-line" }}>{error}</div>}
         {!devices && !error && <div className="loading">Loading…</div>}
-        {filtered && filtered.length === 0 && <div className="sc-row">No devices match the filters.</div>}
-        {filtered && filtered.length > 0 && (
+        {devices && devices.length === 0 && <div className="sc-row">No registered devices.</div>}
+        {devices && devices.length > 0 && (
+          <>
           <table className="devtable">
             <thead>
               <tr>
@@ -352,7 +330,7 @@ export default function Devices() {
               </tr>
             </thead>
             <tbody>
-              {filtered.map((d) => (
+              {pageDevices.map((d) => (
                 <tr key={d.device_id}>
                   <td>{d.device_id}</td>
                   {editing === d.device_id ? (
@@ -399,6 +377,14 @@ export default function Devices() {
               ))}
             </tbody>
           </table>
+          {devicePageCount > 1 && (
+            <nav aria-label="Device table pagination" style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 12, marginTop: 16 }}>
+              <span aria-live="polite">{(visibleDevicePage - 1) * devicePageSize + 1}–{Math.min(visibleDevicePage * devicePageSize, devices.length)} / {devices.length}</span>
+              <button type="button" className="admin-btn" disabled={visibleDevicePage <= 1} onClick={() => setDevicePage(visibleDevicePage - 1)}>Previous</button>
+              <button type="button" className="admin-btn" disabled={visibleDevicePage >= devicePageCount} onClick={() => setDevicePage(visibleDevicePage + 1)}>Next</button>
+            </nav>
+          )}
+          </>
         )}
       </div>
     </div>

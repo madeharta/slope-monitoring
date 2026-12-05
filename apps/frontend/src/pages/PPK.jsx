@@ -1,3 +1,5 @@
+// MAGRIS_PPK_LIMIT_V1
+// PPK_UI_POLISH_V1
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext.jsx";
@@ -42,9 +44,15 @@ export default function PPK() {
   const [siteId, setSiteId] = useState("ITB-STAGING-01");
   const [roverId, setRoverId] = useState("ROVER-B1-02");
   const [limit, setLimit] = useState(500);
-  const [timeRange, setTimeRange] = useState('all');
+  // PPK_DYNAMIC_FILTER_V1: optional inclusive calendar dates (WIB).
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const timeRange = "all";
+  const validLimit = Number.isInteger(limit) && limit >= 1 && limit <= 10000;
+  const validDates = (!fromDate && !toDate) || (Boolean(fromDate && toDate) && fromDate <= toDate);
+  const filtersValid = validLimit && validDates;
   const [roverOptions, setRoverOptions] = useState([]);
-  const [applied, setApplied] = useState({siteId:'ITB-STAGING-01',roverId:'ROVER-B1-02',timeRange:'all',limit:500,revision:0}); // b12-unified-filter-v1
+  const [applied, setApplied] = useState({siteId:'ITB-STAGING-01',roverId:'ROVER-B1-02',timeRange:'all',fromDate:'',toDate:'',limit:500,revision:0}); // b12-unified-filter-v1
   const [payload, setPayload] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -52,7 +60,8 @@ export default function PPK() {
   const pollingInFlight = useRef(false);
 
   const load = useCallback(async () => {
-    setApplied(p => ({siteId:siteId.trim(),roverId,timeRange,limit,revision:p.revision+1}));
+    if (!filtersValid) return;
+    setApplied(p => ({siteId:siteId.trim(),roverId,timeRange,fromDate,toDate,limit,revision:p.revision+1}));
     const params = new URLSearchParams({ limit: String(Math.min(limit, 2000)) });
     if (siteId.trim()) params.set("site_id", siteId.trim());
     if (roverId.trim()) params.set("rover_device_id", roverId.trim());
@@ -69,7 +78,7 @@ export default function PPK() {
     } finally {
       setLoading(false);
     }
-  }, [authFetch, limit, roverId, siteId, timeRange]);
+  }, [authFetch, limit, roverId, siteId, timeRange, fromDate, toDate, filtersValid]);
 
   useEffect(() => {
     if (initialLoadDone.current) return;
@@ -111,13 +120,11 @@ export default function PPK() {
         pollingInFlight.current = false;
       }
     };
-    const timer = window.setInterval(() => { void refresh(); }, 60_000);
+    const timer = window.setInterval(() => { void refresh(); }, 180_000);
     const onVisible = () => { if (document.visibilityState === "visible") void refresh(); };
-    document.addEventListener("visibilitychange", onVisible);
     return () => {
       alive = false;
       window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [authFetch, applied.siteId, applied.roverId, applied.limit]);
 
@@ -143,16 +150,12 @@ export default function PPK() {
         <button className="pgdoc-back" onClick={() => navigate("/")}>← Back</button>
         <div>
           <h1 style={{ fontSize: 18, fontWeight: 650 }}>PPK Technical Results</h1>
-          <div className="sub">RTKLIB solution contract, quality, and provenance · not production displacement acceptance</div>
+          <div className="sub">RTKLIB solution contract, quality, and provenance</div>
         </div>
       </div>
 
-      <div className="ppk-warning" role="status">
-        <strong>UNVALIDATED</strong>
-        <span>PPK data on this page are for research and QA only. Do not use them for operational alarms, evacuation instructions, or production displacement claims until production geodetic acceptance is complete.</span>
-      </div>
 
-      <div className="panel ppk-filter-panel">
+      <div className="panel ppk-filter-panel" style={{gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))"}}>
         <label>
           <span>Site ID</span>
           <input value={siteId} onChange={(e) => setSiteId(e.target.value)} placeholder="ITB-STAGING-01" />
@@ -165,30 +168,31 @@ export default function PPK() {
           </select>
         </label>
         <label>
-          <span>Time Range</span>
-          <select value={timeRange} onChange={e=>setTimeRange(e.target.value)}>
-            <option value="all">All available</option>
-            <option value="24h">Last 24 hours</option>
-            <option value="7d">Last 7 days</option>
-            <option value="30d">Last 30 days</option>
-          </select>
+          <span>From date (WIB)</span>
+          <input type="date" value={fromDate} max={toDate || undefined} onChange={e=>setFromDate(e.target.value)} />
+        </label>
+        <label>
+          <span>To date (WIB)</span>
+          <input type="date" value={toDate} min={fromDate || undefined} onChange={e=>setToDate(e.target.value)} />
         </label>
         <label>
           <span>Limit</span>
-          <select value={limit} onChange={(e) => setLimit(Number(e.target.value))}>
-            {[50, 100, 200, 500, 2000].map((n) => <option key={n} value={n}>{n}</option>)}
-          </select>
+          <input type="number" min={1} max={10000} step={1} value={limit} onChange={e=>setLimit(e.target.value === "" ? "" : Number(e.target.value))} />
         </label>
-        <button className="admin-btn ppk-refresh" disabled={loading} onClick={load}>
+        <button className="admin-btn ppk-refresh" disabled={loading || !filtersValid} onClick={load}>
           {loading ? "Loading…" : "Refresh"}
         </button>
-        <div className="ppk-load-note">Automatic refresh every 60 seconds while this tab is visible. Manual Refresh applies the selected filters.</div>
+        <div className="ppk-load-note" style={{gridColumn:"1 / -1"}}>
+
+          {!filtersValid && <span role="alert"> Enter both dates in order and a valid integer limit.</span>}
+        </div>
+        <div className="ppk-load-note" style={{gridColumn:"1 / -1"}}>Automatic refresh every 3 minutes while this tab is visible. Manual Refresh applies the selected filters.</div>
       </div>
 
       {error && <div className="admin-error">{error}</div>}
 
-      <PPKQACharts siteId={applied.siteId} roverId={applied.roverId} timeRange={applied.timeRange} limit={applied.limit} revision={applied.revision} />
-      <details className={`ppk-legacy-details ${rows.length === 0 ? "ppk-legacy-empty" : ""}`}><summary>Technical details / Operational PPK (separate, unvalidated)</summary>
+      <PPKQACharts siteId={applied.siteId} roverId={applied.roverId} timeRange={applied.timeRange} fromDate={applied.fromDate} toDate={applied.toDate} limit={applied.limit} revision={applied.revision} />
+      <details hidden style={{display:"none"}} className={`ppk-legacy-details ${rows.length === 0 ? "ppk-legacy-empty" : ""}`}><summary>Technical details / Operational PPK (latest records, separate, unvalidated)</summary>
       <section className="ppk-stat-grid" aria-label="PPK contract summary">
         <Stat label="Schema" value={payload?.schema_version || "—"} detail={contract.locked ? "locked contract" : "contract metadata unavailable"} />
         <Stat label="Validation" value={(payload?.validation_status || "unknown").toUpperCase()} detail="production claim disabled" tone="warn" />
@@ -298,8 +302,9 @@ export default function PPK() {
 
 
       </details>
-      <details className="panel ppk-card ppk-method-note">
+      <details hidden style={{display:"none"}} className="panel ppk-card ppk-method-note">
         <summary>Data Limitations &amp; Interpretation</summary>
+        <p>Research and QA only. Not for operational alarms, evacuation instructions, or production displacement claims.</p>
         <p><b>Base-reference type and source/receiver time integrity are not persisted by endpoint <code>ppk.solution.v1</code> at present.</b> This page deliberately does not infer or fabricate those values. Engine acceptance evidence must be reviewed in the acceptance artifacts, while production acceptance still requires surveyed BASE-01 ellipsoidal coordinates.</p>
       </details>
     </div>

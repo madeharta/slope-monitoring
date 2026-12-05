@@ -26,6 +26,34 @@ function parseCSV(text) {
 function elapsedMinutes(epoch, firstEpoch) {
   return ((epoch - firstEpoch) / 60).toFixed(1);
 }
+// PPK_UI_POLISH_V1: pointer hit-testing uses measured SVG points, never interpolation.
+function HoverPlot({children, ...props}) {
+  const [hit, setHit] = useState(null);
+  useEffect(() => { setHit(null); }, [children]);
+  function move(e) {
+    const svg = e.currentTarget;
+    const matrix = svg.getScreenCTM();
+    if (!matrix) { setHit(null); return; }
+    let best = null, distance = 14 * 14;
+    for (const c of svg.querySelectorAll('circle')) {
+      const title = c.querySelector('title')?.textContent;
+      if (!title) continue;
+      const p = svg.createSVGPoint();
+      p.x = c.cx.baseVal.value; p.y = c.cy.baseVal.value;
+      const q = p.matrixTransform(matrix);
+      const d = (q.x-e.clientX)**2 + (q.y-e.clientY)**2;
+      if (d < distance) { distance=d; best={text:title,x:p.x,y:p.y}; }
+    }
+    setHit(best);
+  }
+  return <div style={{minWidth:0}}>
+    <svg {...props} onPointerMove={move} onPointerLeave={()=>setHit(null)} onPointerCancel={()=>setHit(null)}>
+      {children}
+      {hit && <circle cx={hit.x} cy={hit.y} r="5" fill="none" stroke="currentColor" strokeWidth="1.5" pointerEvents="none"/>}
+    </svg>
+    <div style={{minHeight:"2.8em",fontSize:"12px",lineHeight:1.4,overflowWrap:"anywhere"}} aria-live="off">{hit?.text || " "}</div>
+  </div>;
+}
 function Scatter({rows,field,label,color='#157d99'}) {
   const validRows=rows.filter(r=>typeof r[field] === "number" && Number.isFinite(r[field]));
   if (!validRows.length) return <div className="ppk-qa-series"><div className="ppk-qa-series-title">{label}</div><p className="ppk-qa-hint">No valid observations for this series.</p></div>;
@@ -35,7 +63,7 @@ function Scatter({rows,field,label,color='#157d99'}) {
   const ticks=[0,0.5,1];
   const X0=100, X1=780, Y0=14, Y1=106;
   return <div className="ppk-qa-series"><div className="ppk-qa-series-title">{label} <small>{fmt(lo,6)} – {fmt(hi,6)}</small></div>
-    <svg viewBox="0 0 800 160" role="img" aria-label={`${label} versus elapsed GPST in minutes; minimum ${fmt(lo,6)}, maximum ${fmt(hi,6)}`} preserveAspectRatio="none">
+    <HoverPlot viewBox="0 0 800 160" role="img" aria-label={`${label} versus elapsed GPST in minutes; minimum ${fmt(lo,6)}, maximum ${fmt(hi,6)}`} preserveAspectRatio="none">
       <line x1={X0} x2={X0} y1={Y0} y2={Y1} stroke="currentColor" opacity=".45" />
       <line x1={X0} x2={X1} y1={Y1} y2={Y1} stroke="currentColor" opacity=".45" />
       {ticks.map((f)=><g key={f}>
@@ -47,9 +75,10 @@ function Scatter({rows,field,label,color='#157d99'}) {
       <text x="440" y="146" textAnchor="middle" fill="currentColor" fontSize="11">Elapsed GPST (min)</text>
       <text x="10" y="60" fill="currentColor" fontSize="10">Value</text>
       {validRows.map((r,i)=> <circle key={i} cx={X0+(r.epoch-t0)/ts*(X1-X0)} cy={Y0+(1-(r[field]-lo)/span)*(Y1-Y0)} r="2" fill={COLORS[r.rtklib_quality]||color}><title>{`GPS week ${r.gps_week}; TOW ${r.gps_tow_s}s; ${LABELS[r.rtklib_quality]||'OTHER'}; ${label}: ${fmt(r[field],8)}`}</title></circle>)}
-    </svg><div className="ppk-qa-legend">Y: {label} · X: elapsed GPST (minutes)</div></div>;
+    </HoverPlot><div className="ppk-qa-legend">Y: {label} · X: elapsed GPST (minutes)</div></div>;
 }
-export default function PPKQACharts({siteId,roverId,timeRange,limit,revision}){
+// PPK_DYNAMIC_FILTER_V1
+export default function PPKQACharts({siteId,roverId,timeRange,fromDate,toDate,limit,revision}){
  const {authFetch}=useAuth();
  const [rows,setRows]=useState(null),[availability,setAvailability]=useState(null),[error,setError]=useState(''),[loading,setLoading]=useState(true);
   const [truncated,setTruncated]=useState(false);
@@ -57,7 +86,8 @@ export default function PPKQACharts({siteId,roverId,timeRange,limit,revision}){
     let alive = true;
     setLoading(true);
     setError('');
-    // Keep the last validated QA chart visible during background refresh.
+    // Clear old results when scope changes.
+    setRows(null); setAvailability(null); setTruncated(false);
 
     async function loadQaPages() {
       if (!siteId?.trim() || !roverId?.trim()) {
@@ -70,20 +100,23 @@ export default function PPKQACharts({siteId,roverId,timeRange,limit,revision}){
       let hasMore = false;
       let pageCount = 0;
       do {
+        if (!alive) throw Error("QA request superseded");
         const remaining = limit - accumulated.length;
         if (remaining <= 0) break;
         if (++pageCount > 50) throw Error('QA page limit exceeded');
         const params = new URLSearchParams({
           site_id: siteId.trim(), rover_device_id: roverId,
-          time_range: timeRange, limit: String(Math.min(remaining, 500)),
+          time_range: timeRange, limit: String(Math.min(remaining, 500)), order: "newest",
           ...(cursor ? {cursor} : {}),
+          ...(fromDate && toDate ? {from_date:fromDate, to_date:toDate} : {}),
         });
         const resp = await authFetch(`/api/v1/ppk/qa/solutions?${params}`);
         const body = await resp.json().catch(() => ({}));
         if (!resp.ok) throw Error(typeof body.detail === 'string' ? body.detail : `HTTP ${resp.status}`);
         const filters = body.applied_filters || {};
         if (filters.site_id !== siteId.trim() || filters.rover_device_id !== roverId ||
-            filters.time_range !== timeRange || filters.limit !== Math.min(remaining, 500)) {
+            filters.time_range !== timeRange || filters.order !== "newest" || filters.limit !== Math.min(remaining, 500) ||
+            (fromDate && (filters.from_date !== fromDate || filters.to_date !== toDate))) {
           throw Error('QA response does not match the requested filters');
         }
         if (body.scope !== 'EXPERIMENTAL_ENGINE_QA_ONLY' ||
@@ -110,7 +143,7 @@ export default function PPKQACharts({siteId,roverId,timeRange,limit,revision}){
             throw Error('Invalid PPK QA epoch');
           }
           const key = `${r.gps_week}/${r.gps_tow_s}/${r.id}`;
-          if (seen.has(key) || (accumulated.length && r.epoch < accumulated[accumulated.length-1].epoch)) {
+          if (seen.has(key) || (accumulated.length && r.epoch > accumulated[accumulated.length-1].epoch)) {
             throw Error('QA pagination yielded duplicates or invalid ordering');
           }
           seen.add(key);
@@ -123,7 +156,7 @@ export default function PPKQACharts({siteId,roverId,timeRange,limit,revision}){
         }
         cursor = hasMore ? next : null;
       } while (hasMore && accumulated.length < limit);
-      return {rows: accumulated, status, hasMore};
+      return {rows: accumulated.reverse(), status, hasMore};
     }
 
     loadQaPages().then(result => {
@@ -135,25 +168,25 @@ export default function PPKQACharts({siteId,roverId,timeRange,limit,revision}){
       if (alive) setError(e.message || 'QA fetch failed');
     }).finally(() => {if (alive) setLoading(false)});
     return () => {alive = false};
-  },[authFetch,siteId,roverId,timeRange,limit,revision]);
+  },[authFetch,siteId,roverId,timeRange,fromDate,toDate,limit,revision]);
  const counts=useMemo(()=>rows?rows.reduce((a,r)=>(a[r.rtklib_quality]=(a[r.rtklib_quality]||0)+1,a),{}):{},[rows]);
  return <section className="panel ppk-qa-section" aria-label="Experimental PPK QA charts">
-   <div className="ppk-card-head"><div><h2>Experimental PPK engine QA — auto-loaded from QA API</h2><span>Source: persisted experimental QA only · BASE provisional SPP · unvalidated · not displacement</span></div></div>
-   <p className="ppk-qa-hint">Applied: {siteId} · {roverId||'All QA rovers'} · {timeRange==='all'?'All available':timeRange} · limit {limit}. Chart epochs use GPST. UTC times from the API are valid only within the supported leap-second range.</p>
+   <div className="ppk-card-head"><div><h2 title="QA results; not validated for operational displacement or alarms">PPK Solution Quality</h2></div></div>
+
    {error && <p role="alert">QA API: {error}</p>}
    {!loading && !error && availability==='schema_unavailable' && <p role="status" className="ppk-qa-hint">Experimental PPK QA is unavailable: QA tables are not installed in this environment. This is not an empty measurement result. Status remains PROVISIONAL_SPP / unvalidated; no operational displacement.</p>}
    {loading && <p className="ppk-qa-hint">Loading QA results from API…</p>}{!loading && !error && availability==='available' && (!rows || rows.length===0) && <p className="ppk-qa-hint">No PPK QA results for the selected site, rover, and time range.</p>}
    {rows && rows.length>0 && <>
-      <p className="ppk-qa-hint">{rows.length} epoch{truncated ? ' (limited by selected cap)' : ''} · API persisted · reference_type=PROVISIONAL_SPP · validation_status=unvalidated</p>
+
       <div className="ppk-qa-counts">{[1,2,5].map(q=><div key={q}><span>{LABELS[q]}</span><strong>{counts[q]||0}</strong></div>)}</div>
       <div className="ppk-qa-stacked" aria-label="PPK quality distribution">{[1,2,5].map(q=><span key={q} style={{width:`${((counts[q]||0)/rows.length)*100}%`,background:COLORS[q]}} title={`${LABELS[q]} ${counts[q]||0}`} />)}</div>
-      <h3>Solution quality timeline</h3><div className="ppk-qa-timeline"><svg viewBox="0 0 800 118" style={{ height: 118, minHeight: 118, width: "100%", display: "block" }} role="img" aria-label="Solution quality by elapsed GPST in minutes; rows FIX, FLOAT and SINGLE" preserveAspectRatio="xMinYMid meet">
+      <h3>Solution quality timeline</h3><div className="ppk-qa-timeline"><HoverPlot viewBox="0 0 800 118" style={{ height: 118, minHeight: 118, width: "100%", display: "block" }} role="img" aria-label="Solution quality by elapsed GPST in minutes; rows FIX, FLOAT and SINGLE" preserveAspectRatio="xMinYMid meet">
         {[[1,'FIX',20],[2,'FLOAT',48],[5,'SINGLE',76]].map(([q,name,y])=><g key={q}><text x="8" y={y+4} fontSize="11" fill="currentColor">{name}</text><line x1="90" x2="784" y1={y} y2={y} stroke="currentColor" opacity=".1" /></g>)}
         <line x1="90" x2="784" y1="89" y2="89" stroke="currentColor" opacity=".45" />
         {[0,0.5,1].map(f=><text key={f} x={90+f*694} y="103" textAnchor="middle" fontSize="10" fill="currentColor">{elapsedMinutes(rows[0].epoch+f*(rows[rows.length-1].epoch-rows[0].epoch),rows[0].epoch)}</text>)}
         <text x="437" y="115" textAnchor="middle" fontSize="10" fill="currentColor">Elapsed GPST (min)</text>
-        {rows.map((r,i)=><circle key={i} cx={90+(r.epoch-rows[0].epoch)/((rows[rows.length-1].epoch-rows[0].epoch)||1)*694} cy={{1:20,2:48,5:76}[r.rtklib_quality]} r="2.4" fill={COLORS[r.rtklib_quality]}><title>{`GPS ${r.gps_week}/${r.gps_tow_s} · ${LABELS[r.rtklib_quality]}`}</title></circle>)}</svg><div className="ppk-qa-legend">Y: solution class (FIX / FLOAT / SINGLE) · X: elapsed GPST (minutes)</div></div>
-      <h3>Experimental position & uncertainty</h3><p className="ppk-qa-hint">Absolute WGS84 ellipsoidal estimates, not displacement. Spread mixes FIX, FLOAT, and SINGLE; no RMSE or accuracy claim.</p>
+        {rows.map((r,i)=><circle key={i} cx={90+(r.epoch-rows[0].epoch)/((rows[rows.length-1].epoch-rows[0].epoch)||1)*694} cy={{1:20,2:48,5:76}[r.rtklib_quality]} r="2.4" fill={COLORS[r.rtklib_quality]}><title>{`GPS ${r.gps_week}/${r.gps_tow_s} · ${LABELS[r.rtklib_quality]}`}</title></circle>)}</HoverPlot><div className="ppk-qa-legend">Y: solution class (FIX / FLOAT / SINGLE) · X: elapsed GPST (minutes)</div></div>
+      <h3>Position & Uncertainty</h3>
       <div className="ppk-qa-series-grid"><Scatter rows={rows} field="latitude_deg" label="Latitude (°)"/><Scatter rows={rows} field="longitude_deg" label="Longitude (°)"/><Scatter rows={rows} field="ellipsoidal_height_m" label="Height ellipsoidal (m)"/><Scatter rows={rows} field="sdn_m" label="RTKLIB SD North (m)"/><Scatter rows={rows} field="sde_m" label="RTKLIB SD East (m)"/><Scatter rows={rows} field="sdu_m" label="RTKLIB SD Up (m)"/></div>
       <p className="ppk-qa-hint">SD denotes formal solver uncertainty, not survey-verified accuracy. Each series preserves gaps on the GPST time axis.</p>
    </>}
